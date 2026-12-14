@@ -98,6 +98,9 @@ class DuelSim:
         self.winner = np.full(n, -1, np.int8)
         self.ev = {}
         self._ar = np.arange(n)
+        # Live play: a real server replaces _server() and supplies the rendered opponent.
+        self.server_enabled = True
+        self.seen_override = None
         self.reset(np.ones(n, bool))
 
     # ------------------------------------------------------------------ reset
@@ -140,6 +143,8 @@ class DuelSim:
     # ------------------------------------------------------------------- view
     def seen_opponent(self):
         """Opponent position as rendered on each client (delayed), (N,2,3)."""
+        if self.seen_override is not None:
+            return self.seen_override
         d = self.lat + self.lat[:, ::-1] + self.r.entity_view_delay
         idx = (self.t[:, None] - 1 - d) % HIST
         opp = self.h_pos[:, ::-1]
@@ -209,6 +214,7 @@ class DuelSim:
         c_hit = swing & hit
         self.click_delay[swing & air] = r.miss_delay
         put(self.q_attack, c_hit)
+        ev["c_hit"] = c_hit
         slow = c_hit & self.sprint       # client-side attackTargetEntityWithCurrentItem
         self.mot[slow, 0] *= 0.6
         self.mot[slow, 2] *= 0.6
@@ -271,7 +277,8 @@ class DuelSim:
         for a, v in ((self.h_yaw, self.yaw), (self.h_ground, self.on_ground), (self.h_fall, self.fall), (self.h_block, self.using)):
             put(a, v)
         # --- server: handle packets that were sent `lat` ticks ago
-        self._server()
+        if self.server_enabled:
+            self._server()
         self.t += 1
         # --- termination
         fell = self.pos[..., 1] < -1.0

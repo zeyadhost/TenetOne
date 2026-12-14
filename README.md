@@ -9,8 +9,10 @@ Working: a vectorised 1.8.9 melee duel simulator checked tick-for-tick against t
 classes, PPO with league self-play, a staged curriculum, held-out evaluation with Elo,
 checkpointing and auto-resume.
 
-Not built yet: a bridge to a live 1.8.9 server/client (so the agent cannot be played against
-yet), blocks and bridging, projectiles, potions, other game modes, imitation learning from
+The trained policy also plays on a real vanilla 1.8.9 server as an ordinary protocol client
+(`mcpvp/live`), with no server movement corrections in testing.
+
+Not built yet: blocks and bridging, projectiles, potions, other game modes, imitation learning from
 recordings, recurrent memory for opponent modelling, and the technique database beyond
 `docs/mechanics.md`.
 
@@ -23,6 +25,8 @@ recordings, recurrent memory for opponent modelling, and the technique database 
 | `mcpvp/rl/vec.py` | Multi-process environment over shared memory |
 | `mcpvp/rl/model.py` | Actor-critic network |
 | `mcpvp/rl/train.py` | PPO, opponent pool, curriculum, evaluation, Elo, checkpoints |
+| `mcpvp/live/` | Protocol-47 client that runs a checkpoint on a real 1.8.9 server |
+| `scripts/live_duel.py` | Refereed policy-vs-policy rounds on a real server, with fidelity counters |
 | `configs/duel.yaml` | Experiment configuration |
 | `harness/java/Golden.java` | Replays scripted inputs through the real 1.8.9 server classes |
 | `docs/mechanics.md` | Verified mechanics with source methods |
@@ -45,6 +49,25 @@ python3 -m venv .venv
 
 Rerunning the same command resumes from the newest checkpoint in `run_dir`. Metrics are
 appended to `<run_dir>/metrics.jsonl`.
+
+## Play on a real server
+
+Policy vs policy, with the server started and refereed for you (needs the vanilla 1.8.9
+`server.jar`):
+
+```bash
+.venv/bin/python scripts/live_duel.py --a runs/duel/best.pt --b runs/duel/pool/snap_0000025.pt --rounds 10
+```
+
+Against a human: run an offline-mode 1.8.9 server on flat ground, join it with a 1.8.9
+client, then
+
+```bash
+.venv/bin/python -m mcpvp.live.agent --checkpoint runs/duel/best.pt --host HOST --port 25565 --arena X Y Z
+```
+
+Give both players a diamond sword and diamond armor, which is the kit the agent trained with.
+The agent was trained inside a 16x16 walled arena centred on `--arena`.
 
 ## Regenerating golden traces
 

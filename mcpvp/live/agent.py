@@ -1,0 +1,288 @@
+"""Runs a trained policy as a player on a real 1.8.9 server.
+
+The agent is an ordinary protocol-47 client: it simulates its own movement with the same
+1.8.9 physics as training, reads only what the server sends to every client, and sends the
+packets a vanilla client would send for the same key and mouse input.
+"""
+from __future__ import annotations
+
+import struct
+import time
+
+import numpy as np
+import torch
+
+from mcpvp.live.protocol import Connection, varint
+from mcpvp.rl.env import HURT_TICKS, PITCH_BINS, YAW_BINS, DuelEnv, RewardCfg
+from mcpvp.rl.model import Policy
+from mcpvp.sim.duel import Rules
+
+TICK = 0.05
+FAR = np.array([0.0, 0.0, 1000.0])   # parking spot for the unused second sim slot
+SWORD_SLOT = struct.pack(">hbhb", 276, 1, 0, 0)   # diamond sword, count 1, no NBT
+
+
+class _LiveEnv(DuelEnv):
+    """DuelEnv whose opponent view comes from server entity packets instead of the simulator."""
+
+    def _seen(self, back=0):
+        o = self.live
+        pos = np.zeros((1, 2, 3))
+        pos[0, 0] = o["prev"] if back else o["pos"]
+        pos[0, 1] = self.sim.pos[0, 0]
+        z = lambda v, dt: np.array([[v, 0]], dt)
+        return pos, z(o["yaw"], np.float32), z(o["ground"], bool), z(o["block"], bool)
+
+
+class LiveAgent:
+    def __init__(self, host, port, name, checkpoint, arena=(0.0, 4.0, 0.0), rules=None, seed=0, log=None):
+        self.name, self.origin, self.log = name, np.array(arena, float), log or (lambda *a: None)
+        ck = torch.load(checkpoint, map_location="cpu", weights_only=False)
+        state = ck["model"] if "model" in ck else ck
+        hidden = [state[k].shape[0] for k in state if k.startswith("actor.") and k.endswith(".weight") and state[k].ndim == 2][:-1]
+        self.policy = Policy(hidden)
+        self.policy.load_state_dict(state)
+        self.policy.eval()
+        torch.manual_seed(seed)
+        self.rules = rules or Rules(walls=True, armor_points=20, max_ticks=2400)
+        self.env = _LiveEnv.__new__(_LiveEnv)
+        self.env.live = dict(pos=FAR.copy(), prev=FAR.copy(), yaw=0.0, ground=True, block=False)
+        DuelEnv.__init__(self.env, 1, self.rules, RewardCfg(), seed=seed, max_latency=0)
+        self.sim = self.env.sim
+        self.sim.server_enabled = False
+        self.sim.seen_override = np.zeros((1, 2, 3))
+        self.conn = Connection(host, port, name)
+        self.eid = None
+        self.spawned = False
+        self.ents = {}          # eid -> dict(fx, fy, fz, tx.., pos, inc, yaw, ground, block)
+        self.opp = None
+        self.health = 20.0
+        self.last = None        # last reported (pos, yaw, pitch)
+        self.pos_ticks = 0
+        self.sent_sneak = False
+        self.sent_block = False
+        self.stats = dict(ticks=0, teleports=0, swings=0, attacks=0, opp_hurt=0, own_hurt=0, deaths=0)
+
+    # --------------------------------------------------------------- inbound
+    def _world(self, p):
+        return p + self.origin
+
+    def _teleport(self, x, y, z, yaw, pitch):
+        s = self.sim
+        s.reset(np.ones(1, bool), dist=4.0, lat=0)
+        s.pos[0, 0] = np.array([x, y, z]) - self.origin
+        s.pos[0, 1] = FAR
+        s.yaw[0, 0], s.pitch[0, 0] = yaw, pitch
+        s.mot[0, 0] = 0.0
+        s.health[0, 0] = self.health
+        self.env.hurt[:] = 0
+        self.env.opp_hurt[:] = 0
+        self.conn.send(0x06, struct.pack(">dddff?", x, y, z, yaw, pitch, False))
+        self.last = None
+        self.spawned = True
+        self.stats["teleports"] += 1
+
+    def _ent(self, eid):
+        return self.ents.get(eid)
+
+    def _target(self, e, yaw=None, ground=None):
+        e["inc"] = 3   # EntityOtherPlayerMP interpolates to the new server position over 3 ticks
+        if yaw is not None:
+            e["tyaw"] = yaw * 360.0 / 256.0
+        if ground is not None:
+            e["ground"] = ground
+
+    def _meta_flags(self, r):
+        """Byte at metadata index 0 (entity flags) if it leads the list, else None."""
+        if r.i < len(r.d):
+            head = r.take("B")
+            if head != 0x7F and head & 0x1F == 0 and head >> 5 == 0:
+                return r.take("b")
+        return None
+
+    def handle(self, pid, r):
+        if pid == 0x00:
+            self.conn.send(0x00, varint(r.varint()))
+        elif pid == 0x01:
+            self.eid = r.take("i")
+        elif pid == 0x06:
+            hp = r.take("f")
+            if hp < self.health:
+                self.env.hurt[0, 0] = HURT_TICKS
+                self.stats["own_hurt"] += 1
+            self.health = hp
+            self.sim.health[0, 0] = max(hp, 0.0)
+            if hp <= 0:
+                self.stats["deaths"] += 1
+                self.spawned = False
+                self.conn.send(0x16, varint(0))   # respawn
+        elif pid == 0x08:
+            x, y, z, yaw, pitch, flags = r.take("dddffb")
+            w = self._world(self.sim.pos[0, 0])
+            x, y, z = (x + w[0] if flags & 1 else x), (y + w[1] if flags & 2 else y), (z + w[2] if flags & 4 else z)
+            yaw = yaw + float(self.sim.yaw[0, 0]) if flags & 8 else yaw
+            pitch = pitch + float(self.sim.pitch[0, 0]) if flags & 16 else pitch
+            self._teleport(x, y, z, yaw, pitch)
+        elif pid == 0x0C:
+            eid = r.varint()
+            r.take("QQ")
+            fx, fy, fz, yaw, _pitch, _item = r.take("iiibbh")
+            flags = self._meta_flags(r)
+            p = np.array([fx, fy, fz]) / 32.0
+            self.ents[eid] = dict(f=[fx, fy, fz], pos=p.copy(), prev=p.copy(), inc=0, yaw=yaw * 360.0 / 256.0,
+                                  tyaw=yaw * 360.0 / 256.0, ground=True, block=bool((flags or 0) & 0x10))
+            self.opp = eid
+        elif pid == 0x12:
+            eid = r.varint()
+            if eid == self.eid:
+                self.sim.mot[0, 0] = np.array(r.take("hhh")) / 8000.0
+        elif pid == 0x13:
+            for _ in range(r.varint()):
+                eid = r.varint()
+                self.ents.pop(eid, None)
+                if eid == self.opp:
+                    self.opp = None
+        elif pid in (0x15, 0x17):
+            e = self._ent(r.varint())
+            if e:
+                d = r.take("bbb")
+                e["f"] = [a + b for a, b in zip(e["f"], d)]
+                yaw = r.take("bb")[0] if pid == 0x17 else None
+                self._target(e, yaw, r.take("?"))
+        elif pid == 0x16:
+            e = self._ent(r.varint())
+            if e:
+                yaw, _ = r.take("bb")
+                self._target(e, yaw, r.take("?"))
+        elif pid == 0x18:
+            e = self._ent(r.varint())
+            if e:
+                fx, fy, fz, yaw, _p, g = r.take("iiibb?")
+                e["f"] = [fx, fy, fz]
+                self._target(e, yaw, g)
+        elif pid == 0x1A:
+            eid, status = r.take("ib")
+            if status == 2 and eid == self.opp:
+                self.env.opp_hurt[0, 0] = HURT_TICKS
+                self.stats["opp_hurt"] += 1
+        elif pid == 0x1C:
+            e = self._ent(r.varint())
+            flags = self._meta_flags(r)
+            if e and flags is not None:
+                e["block"] = bool(flags & 0x10)
+        elif pid == 0x40:
+            raise ConnectionError("disconnected: " + r.string())
+
+    def _interpolate(self):
+        for e in self.ents.values():
+            e["prev"] = e["pos"].copy()
+            if e["inc"] > 0:
+                tgt = np.array(e["f"]) / 32.0
+                e["pos"] += (tgt - e["pos"]) / e["inc"]
+                dy = (e["tyaw"] - e["yaw"] + 180.0) % 360.0 - 180.0
+                e["yaw"] += dy / e["inc"]
+                e["inc"] -= 1
+
+    # -------------------------------------------------------------- outbound
+    def _send_movement(self):
+        s = self.sim
+        w = self._world(s.pos[0, 0])
+        yaw, pitch, g = float(s.yaw[0, 0]), float(s.pitch[0, 0]), bool(s.on_ground[0, 0])
+        self.pos_ticks += 1
+        moved = self.last is None or ((w - self.last[0]) ** 2).sum() > 9.0e-4 or self.pos_ticks >= 20
+        turned = self.last is None or yaw != self.last[1] or pitch != self.last[2]
+        if moved and turned:
+            self.conn.send(0x06, struct.pack(">dddff?", *w, yaw, pitch, g))
+        elif moved:
+            self.conn.send(0x04, struct.pack(">ddd?", *w, g))
+        elif turned:
+            self.conn.send(0x05, struct.pack(">ff?", yaw, pitch, g))
+        else:
+            self.conn.send(0x03, struct.pack(">?", g))
+        if moved:
+            self.pos_ticks = 0
+        self.last = (w.copy() if moved else self.last[0], yaw, pitch)
+
+    def tick(self):
+        for pid, r in self.conn.poll():
+            self.handle(pid, r)
+        self._interpolate()
+        if not self.spawned or self.eid is None:
+            return
+        env, s, st = self.env, self.sim, self.stats
+        e = self.ents.get(self.opp)
+        if e:
+            env.live = dict(pos=e["pos"] - self.origin, prev=e["prev"] - self.origin, yaw=e["yaw"],
+                            ground=e["ground"], block=e["block"])
+        else:
+            env.live = dict(pos=FAR.copy(), prev=FAR.copy(), yaw=0.0, ground=True, block=False)
+        s.seen_override[0, 0] = env.live["pos"]
+        s.seen_override[0, 1] = s.pos[0, 0]
+        s.done[:] = False
+        s.t[:] = np.minimum(s.t, self.rules.max_ticks - 1)
+        env.hurt = np.maximum(env.hurt, 0)
+        env._geom()
+        with torch.no_grad():
+            a = self.policy.act(torch.from_numpy(env.obs()[0, :1]))[0][0].numpy()
+        act = np.zeros((1, 2, 9), np.int64)
+        act[0, 0] = a
+        act[0, 1] = (1, 1, 0, 0, 0, 0, 0, len(YAW_BINS) // 2, len(PITCH_BINS) // 2)
+        was_sprint = bool(s.sent_sprint[0, 0])
+        s.step(act[..., 0] - 1, act[..., 1] - 1, act[..., 2] == 1, act[..., 3] == 1, act[..., 4] == 1,
+               act[..., 5] == 1, act[..., 6] == 1, YAW_BINS[act[..., 7]], PITCH_BINS[act[..., 8]])
+        s.pos[0, 1] = FAR
+        env.hurt = np.maximum(env.hurt - 1, 0)
+        env.opp_hurt = np.maximum(env.opp_hurt - 1, 0)
+        # Same packet order as Minecraft.runTick: clicks, then item use, then movement.
+        if s.ev["swing"][0, 0]:
+            self.conn.send(0x0A)
+            st["swings"] += 1
+            if s.ev["c_hit"][0, 0] and self.opp is not None:
+                self.conn.send(0x02, varint(self.opp) + varint(1))
+                st["attacks"] += 1
+        block = bool(s.using[0, 0])
+        if block != self.sent_block:
+            if block:
+                self.conn.send(0x08, struct.pack(">qB", -1, 255) + SWORD_SLOT + b"\x00\x00\x00")
+            else:
+                self.conn.send(0x07, struct.pack(">bqb", 5, 0, 0))
+            self.sent_block = block
+        sprint = bool(s.sprint[0, 0])
+        if sprint != was_sprint:
+            self.conn.send(0x0B, varint(self.eid) + varint(3 if sprint else 4) + varint(0))
+        sneak = bool(a[4])
+        if sneak != self.sent_sneak:
+            self.conn.send(0x0B, varint(self.eid) + varint(0 if sneak else 1) + varint(0))
+            self.sent_sneak = sneak
+        self._send_movement()
+        st["ticks"] += 1
+
+    def run(self, seconds=None, stop=lambda: False):
+        nxt, end = time.perf_counter(), None if seconds is None else time.time() + seconds
+        while not stop() and (end is None or time.time() < end):
+            self.tick()
+            nxt += TICK
+            delay = nxt - time.perf_counter()
+            if delay > 0:
+                time.sleep(delay)
+            else:
+                nxt = time.perf_counter()   # fell behind; do not burst to catch up
+        self.conn.close()
+        return self.stats
+
+
+def main():
+    import argparse
+    ap = argparse.ArgumentParser(description="Join an offline-mode 1.8.9 server and fight the nearest player.")
+    ap.add_argument("--checkpoint", required=True)
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=25565)
+    ap.add_argument("--name", default="Agent")
+    ap.add_argument("--arena", type=float, nargs=3, default=(0.0, 4.0, 0.0), metavar=("X", "Y", "Z"),
+                    help="arena centre and floor height (feet); the agent assumes flat ground and walls 8 blocks out")
+    a = ap.parse_args()
+    print(LiveAgent(a.host, a.port, a.name, a.checkpoint, arena=tuple(a.arena)).run())
+
+
+if __name__ == "__main__":
+    main()
