@@ -17,7 +17,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from mcpvp.sim.world import Voxels, box_at
+from mcpvp.sim.world import NORMALS, REACH_BLOCK, Voxels, box_at
 
 F = np.float32
 _SIN = np.sin(np.arange(65536, dtype=np.float64) * np.pi * 2.0 / 65536.0).astype(F)
@@ -70,6 +70,9 @@ class Rules:
     grid_size: tuple = (40, 24, 40)
     grid_origin: tuple = (-20, -12, -20)
     void_y: float = -1.0            # feet below this height count as fallen
+    blocks: int = 0                 # placeable blocks each player starts with (voxel worlds)
+    fist_damage: float = 1.0        # melee damage while holding blocks instead of the sword
+    use_delay: int = 4              # Minecraft.rightClickDelayTimer after a right click
 
 
 class DuelSim:
@@ -98,6 +101,11 @@ class DuelSim:
         self.lat = z(dt=np.int32)         # one-way latency in ticks
         self.prev_fwd = z(dt=F)
         self.collided_h = z(dt=bool)
+        self.held = z(dt=np.int8)         # hotbar item in hand: 0 sword, 1 blocks
+        self.blocks_left = z(dt=np.int32)
+        self.use_delay = z(dt=np.int32)   # rightClickDelayTimer
+        self.prev_use = z(dt=bool)
+        self.h_held = np.zeros((n, 2, HIST), np.int8)
         # ring buffers indexed by tick % HIST
         self.h_pos = np.zeros((n, 2, HIST, 3))
         self.h_yaw = np.zeros((n, 2, HIST), F)
@@ -163,6 +171,10 @@ class DuelSim:
             a[m] = False
         self.on_ground[m] = True
         self.h_ground[m] = True
+        self.blocks_left[m] = r.blocks
+        self.prev_use[m] = False
+        for a in (self.held, self.use_delay, self.h_held):
+            a[m] = 0
         for a in (self.sprint_toggle, self.jump_ticks, self.click_delay, self.hrt, self.hits,
                   self.q_sprint, self.fall, self.last_dmg, self.prev_fwd):
             a[m] = 0
@@ -207,18 +219,47 @@ class DuelSim:
         tmin = np.where(par, np.where(inside_ax, -np.inf, np.inf), np.minimum(t1, t2)).max(-1)
         tmax = np.where(par, np.where(inside_ax, np.inf, -np.inf), np.maximum(t1, t2)).min(-1)
         t_ent = np.maximum(tmin, 0.0)
+        if self.world is not None:
+            e, dd = eye.reshape(-1, 3), d.reshape(-1, 3)
+            bh, cell, side, pt = self.world.raytrace(np.repeat(self._ar, 2), e, e + dd * REACH_BLOCK)
+            shape = self.pos.shape[:2]
+            self.aim_block = bh.reshape(shape)
+            self.aim_cell, self.aim_side = cell.reshape(shape + (3,)), side.reshape(shape)
+            self.aim_dist = np.where(bh, np.sqrt(((pt - e) ** 2).sum(-1)), REACH_BLOCK).reshape(shape)
+            hit = (tmax >= tmin) & (tmax >= 0) & (t_ent <= self.r.reach) & (t_ent < self.aim_dist)
+            self.aim_block &= ~hit
+            return hit, ~hit & ~self.aim_block
         with np.errstate(divide="ignore"):
             t_floor = np.where(d[..., 1] < 0, eye[..., 1] / -d[..., 1], np.inf)
-        block = np.minimum(t_floor, 4.5)
+        block = np.minimum(t_floor, REACH_BLOCK)
         hit = (tmax >= tmin) & (tmax >= 0) & (t_ent <= self.r.reach) & (t_ent < block)
-        return hit, (~hit) & (t_floor > 4.5)
+        return hit, (~hit) & (t_floor > REACH_BLOCK)
+
+    def _place(self, want):
+        """ItemBlock.onItemUse for players in `want`; returns who placed a block."""
+        placed = np.zeros_like(want)
+        e, p = np.nonzero(want & self.aim_block & (self.blocks_left > 0))
+        if len(e) == 0:
+            return placed
+        cell = self.aim_cell[e, p] + NORMALS[self.aim_side[e, p]]
+        ok = self.world.in_grid(cell) & ~self.world.solid(e, cell[:, None, :])[:, 0]
+        # World.checkNoEntityCollision: the new block may not overlap any player, the placer included.
+        c = cell[:, None, :].astype(np.float64)
+        ok &= ~((self.bb_hi[e] > c) & (self.bb_lo[e] < c + 1.0)).all(-1).any(1)
+        e, p, cell = e[ok], p[ok], cell[ok]
+        self.world.set(e, cell)
+        self.blocks_left[e, p] -= 1
+        placed[e, p] = True
+        return placed
 
     # ------------------------------------------------------------------- step
-    def step(self, fwd, strafe, jump, sprint_key, sneak, attack, use, dyaw, dpitch):
-        """One 50 ms tick. Inputs are (N,2); fwd/strafe in {-1,0,1}; dyaw/dpitch in degrees."""
+    def step(self, fwd, strafe, jump, sprint_key, sneak, attack, use, dyaw, dpitch, slot=None):
+        """One 50 ms tick. Inputs are (N,2); fwd/strafe in {-1,0,1}; dyaw/dpitch in degrees.
+
+        `slot` selects the hotbar item (0 sword, 1 blocks); None keeps the current one.
+        """
         r, t, ar = self.r, self.t, self._ar
-        slot = (t % HIST)[:, None]
-        slot3 = np.broadcast_to(slot[:, :, None], (self.n, 2, 1))
+        slot3 = np.broadcast_to((t % HIST)[:, None, None], (self.n, 2, 1))
 
         def put(a, v):
             if a.ndim == 3:
@@ -239,6 +280,10 @@ class DuelSim:
         self.pitch = np.clip(self.pitch + dpitch.astype(F), -90, 90).astype(F)
         # --- Minecraft.runTick click handling
         self.click_delay = np.maximum(self.click_delay - 1, 0)
+        self.use_delay = np.maximum(self.use_delay - 1, 0)
+        if slot is not None:
+            self.using &= slot == self.held     # switching items drops the sword block
+            self.held = slot.astype(np.int8)
         was_using = self.using
         self.using = was_using & use
         can = ~was_using
@@ -253,7 +298,12 @@ class DuelSim:
         self.mot[slow, 0] *= 0.6
         self.mot[slow, 2] *= 0.6
         self.sprint[slow] = False
-        self.using |= can & use
+        # rightClickMouse fires on a fresh press, or while held once the delay has run out.
+        rclick = can & use & (~self.prev_use | (self.use_delay == 0))
+        self.use_delay[rclick] = r.use_delay
+        self.prev_use = use.copy()
+        self.using |= rclick & (self.held == 0)
+        ev["place"] = self._place(rclick & (self.held == 1)) if self.world is not None else np.zeros_like(rclick)
         # --- EntityPlayerSP.onLivingUpdate
         self.sprint_toggle = np.maximum(self.sprint_toggle - 1, 0)
         mf = fwd.astype(F)
@@ -308,7 +358,7 @@ class DuelSim:
         put(self.q_sprint, np.where(chg, np.where(self.sprint, 1, -1), 0).astype(np.int8))
         self.sent_sprint = self.sprint.copy()
         put(self.h_pos, self.pos)
-        for a, v in ((self.h_yaw, self.yaw), (self.h_ground, self.on_ground), (self.h_fall, self.fall), (self.h_block, self.using)):
+        for a, v in ((self.h_held, self.held), (self.h_yaw, self.yaw), (self.h_ground, self.on_ground), (self.h_fall, self.fall), (self.h_block, self.using)):
             put(a, v)
         # --- server: handle packets that were sent `lat` ticks ago
         if self.server_enabled:
@@ -391,7 +441,8 @@ class DuelSim:
                 dsq = ((ap - vp) ** 2).sum(-1)
                 spr = self.srv_sprint[ar, a]
                 crit = (self.h_fall[ar, a, pi] > 0) & ~self.h_ground[ar, a, pi]
-                dmg = np.where(crit, F(r.attack_damage) * F(1.5), F(r.attack_damage)).astype(F)
+                base = np.where(self.h_held[ar, a, si] == 0, F(r.attack_damage), F(r.fist_damage)).astype(F)
+                dmg = np.where(crit, base * F(1.5), base).astype(F)
                 immune = self.hrt[ar, v] > r.max_hurt_resistant / 2.0
                 land = atk & (dsq < 36.0) & ~(immune & (dmg <= self.last_dmg[ar, v])) & (self.health[ar, v] > 0)
                 fresh = land & ~immune

@@ -13,6 +13,12 @@ SNEAK_STEP = 0.05                            # edge back-off increment in moveEn
 SNEAK_PROBE = -1.0                           # how far below the feet sneaking looks for support
 
 
+REACH_BLOCK = 4.5                            # PlayerControllerMP.getBlockReachDistance, survival
+# EnumFacing index -> outward normal: down, up, north, south, west, east
+NORMALS = np.array([[0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1], [-1, 0, 0], [1, 0, 0]], np.int64)
+RAY_STEPS = 24                               # cells a 4.5-block ray can cross, with margin
+
+
 def box_at(pos):
     """Bounding boxes (lo, hi) for feet positions (..., 3), as Entity.setPosition builds them."""
     lo = pos + np.array([-HALF_WIDTH, 0.0, -HALF_WIDTH])
@@ -38,6 +44,39 @@ def _shift(lo, hi, d, ax):
     lo[:, ax] += d
     hi[:, ax] += d
     return lo, hi
+
+
+# Plane order of Block.collisionRayTrace and the EnumFacing each plane reports.
+_TRACE_PLANES = ((0, 0.0, 4), (0, 1.0, 5), (1, 0.0, 0), (1, 1.0, 1), (2, 0.0, 2), (2, 1.0, 3))
+_PARALLEL_SQ = float(np.float32(1.0e-7))     # Vec3.getIntermediateWith*Value rejects flatter segments
+
+
+def _cube_trace(a, b, cell):
+    """Block.collisionRayTrace for a full cube: nearest face plane the segment a->b crosses.
+
+    Returns (hit, side, point) for (m, 3) segment ends and int cells.
+    """
+    m = len(a)
+    c = cell.astype(np.float64)
+    la, lb = a - c, b - c
+    d = lb - la
+    best = np.full(m, np.inf)
+    hit = np.zeros(m, bool)
+    side = np.ones(m, np.int64)
+    point = a.copy()
+    for ax, plane, face in _TRACE_PLANES:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t = (plane - la[:, ax]) / d[:, ax]
+        ok = (d[:, ax] * d[:, ax] >= _PARALLEL_SQ) & ~(t < 0.0) & ~(t > 1.0)
+        q = la + d * np.where(ok, t, 0.0)[:, None]
+        for o in range(3):
+            if o != ax:
+                ok &= (q[:, o] >= 0.0) & (q[:, o] <= 1.0)
+        dist = ((q - la) ** 2).sum(1)
+        take = ok & (dist < best)
+        best[take], side[take], point[take] = dist[take], face, (q + c)[take]
+        hit |= take
+    return hit, side, point
 
 
 class Voxels:
@@ -151,3 +190,46 @@ class Voxels:
             use = st[~keep]
             nlo[use], nhi[use], mv[use] = ls[~keep], hs[~keep], ms[~keep]
         return nlo, nhi, want, mv
+
+    def raytrace(self, env, a, b):
+        """World.rayTraceBlocks for full cubes. Returns (hit, cell, side, point)."""
+        a = a.copy()
+        m = len(env)
+        end = np.floor(b).astype(np.int64)
+        cur = np.floor(a).astype(np.int64)
+        rows = np.arange(m)
+        # The eye's own cell is tested first; from inside a block the ray reports the face it leaves by.
+        hit, side, point = _cube_trace(a, b, cur)
+        hit &= self.solid(env, cur[:, None, :])[:, 0]
+        cell = cur.copy()
+        live = ~hit
+        for _ in range(RAY_STEPS):
+            live &= ~(cur == end).all(1)
+            if not live.any():
+                break
+            fwd, back = end > cur, end < cur
+            bound = np.where(fwd, cur + 1.0, cur + 0.0)
+            delta = b - a
+            with np.errstate(divide="ignore", invalid="ignore"):
+                t = np.where(fwd | back, (bound - a) / delta, 999.0)
+            t = np.where((t == 0) & np.signbit(t), -1.0e-4, t)
+            ax = np.where((t[:, 0] < t[:, 1]) & (t[:, 0] < t[:, 2]), 0, np.where(t[:, 1] < t[:, 2], 1, 2))
+            tt = t[rows, ax]
+            na = a + delta * tt[:, None]
+            na[rows, ax] = bound[rows, ax]
+            toward = fwd[rows, ax]
+            nc = np.floor(na).astype(np.int64)
+            nc[rows, ax] -= np.where(toward, 0, 1)
+            a = np.where(live[:, None], na, a)
+            cur = np.where(live[:, None], nc, cur)
+            # Block.collisionRayTrace decides the face; a ray clipping a corner can pass a solid cell.
+            got, s_, p_ = _cube_trace(a, b, cur)
+            got &= live & self.solid(env, cur[:, None, :])[:, 0]
+            cell[got], side[got], point[got] = cur[got], s_[got], p_[got]
+            hit |= got
+            live &= ~got
+        return hit, cell, side, point
+
+    def in_grid(self, cells):
+        idx = cells - self.org
+        return ((idx >= 0) & (idx < self.size)).all(-1)

@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from mcpvp.sim.duel import HIST, DuelSim, Rules
+from mcpvp.sim.world import box_at
 
 G = pathlib.Path(__file__).parent / "golden"
 # Positions are doubles driven by float32 trig; the port keeps the same widths, so only
@@ -24,8 +25,9 @@ def _load():
     scen, cur = {}, None
     for line in (G / "scenarios.txt").read_text().splitlines():
         p = line.split()
-        if p[0] in ("MOVE", "ATK", "BMOVE"):
-            cur = scen[p[1]] = dict(kind=p[0], head=p[2:], ticks=[], blocks=[], left=int(p[3]) if p[0] == "BMOVE" else 0)
+        if p[0] in ("MOVE", "ATK", "BMOVE", "PLACE"):
+            left = int(p[3]) if p[0] == "BMOVE" else int(p[2]) if p[0] == "PLACE" else 0
+            cur = scen[p[1]] = dict(kind=p[0], head=p[2:], ticks=[], blocks=[], left=left)
         elif cur["left"]:
             cur["blocks"].append([int(x) for x in p])
             cur["left"] -= 1
@@ -36,6 +38,7 @@ def _load():
 
 TRACES, SCEN = _load()
 MOVES = [k for k, v in SCEN.items() if v["kind"] == "MOVE"]
+PLACES = [k for k, v in SCEN.items() if v["kind"] == "PLACE"]
 BMOVES = [k for k, v in SCEN.items() if v["kind"] == "BMOVE"]
 ATKS = [k for k, v in SCEN.items() if v["kind"] == "ATK"]
 
@@ -71,6 +74,42 @@ def test_block_collision_matches_real_game(name):
         sim.step(_num(fw), _num(st), _bool(jump), _bool(key), _bool(sneak), _bool(0), _bool(0), _num(0), _num(0))
         got = np.concatenate([sim.pos[0, 0], sim.mot[0, 0], [sim.on_ground[0, 0]]])
         assert np.abs(got - want[i]).max() < POS_TOL, f"tick {i}: {got} != {want[i]}"
+
+
+def test_block_placement_matches_real_game():
+    """One right click with a block in hand: targeted block, face and placement result."""
+    n = len(PLACES)
+    sim = DuelSim(n, Rules(voxel=True, void_y=-1e9, blocks=64))
+    sim.reset(np.ones(n, bool), dist=4.0, lat=0)
+    sim.world.occ[:] = False
+    sneak = np.zeros((n, 2), bool)
+    for i, name in enumerate(PLACES):
+        sc = SCEN[name]
+        x, y, z, yaw, pitch, sn = [float(v) for v in sc["head"][1:7]]
+        sim.world.set(i, np.array(sc["blocks"] + [[PARK[0], -1, PARK[2]]]))
+        sim.pos[i, 0] = (x, y, z)
+        sim.pos[i, 1] = (PARK[0] + 0.5, 0.0, PARK[2] + 0.5)
+        sim.yaw[i, 0], sim.pitch[i, 0] = yaw, pitch
+        sneak[i, 0] = bool(sn)
+    # The opponent is drawn from its packet history; keep it parked there too so it cannot be aimed at.
+    sim.h_pos[:] = sim.pos[:, :, None, :]
+    sim.bb_lo, sim.bb_hi = box_at(sim.pos)
+    before = sim.world.occ.copy()
+    zero, off = np.zeros((n, 2)), np.zeros((n, 2), bool)
+    use = off.copy()
+    use[:, 0] = True
+    sim.step(zero, zero, off, off, sneak, off, use, zero, zero, slot=np.ones((n, 2), np.int8))
+    for i, name in enumerate(PLACES):
+        want = TRACES[name]
+        assert bool(sim.aim_block[i, 0]) == want["hit"], name
+        if want["hit"]:
+            assert (list(sim.aim_cell[i, 0]), int(sim.aim_side[i, 0])) == (want["cell"], want["side"]), name
+        new = np.argwhere(sim.world.occ[i] & ~before[i]) + sim.world.org
+        assert new.tolist() == ([want["placed"]] if want["placed"] else []), name
+        assert bool(sim.ev["place"][i, 0]) == bool(want["placed"]), name
+        assert sim.blocks_left[i, 0] == 64 - bool(want["placed"]), name
+    assert sum(bool(TRACES[k]["placed"]) for k in PLACES) > n // 4, "too few successful placements to be a test"
+    assert sum(TRACES[k]["hit"] and not TRACES[k]["placed"] for k in PLACES) > 10, "too few refused placements"
 
 
 @pytest.mark.parametrize("voxel", [False, True])

@@ -11,10 +11,13 @@ import net.minecraft.network.EnumPacketDirection;
 import net.minecraft.network.NetHandlerPlayServer;
 import net.minecraft.network.NetworkManager;
 import net.minecraft.network.Packet;
+import net.minecraft.network.play.client.C08PacketPlayerBlockPlacement;
 import net.minecraft.network.play.server.S12PacketEntityVelocity;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.management.ItemInWorldManager;
 import net.minecraft.util.BlockPos;
+import net.minecraft.util.MovingObjectPosition;
+import net.minecraft.util.Vec3;
 import net.minecraft.world.WorldServer;
 
 /** Replays scripted inputs through the real 1.8.9 server classes and prints JSON traces. */
@@ -22,9 +25,16 @@ public class Golden {
     // Default superflat (bedrock, 2 dirt, grass): top solid block at y=3, air above.
     static final int FLOOR = 3;
     static List<int[]> vel = new ArrayList<>();
+    static EntityPlayerMP builder;
     static double ox, oz, oy = FLOOR + 1;
     // Block scenarios are built in the air so nothing but their own blocks can be touched.
     static final int BLOCK_BASE = FLOOR + 1 + 30;
+
+    static final Field HAS_MOVED;
+    static {
+        try { HAS_MOVED = NetHandlerPlayServer.class.getDeclaredField("hasMoved"); HAS_MOVED.setAccessible(true); }
+        catch (NoSuchFieldException e) { throw new ExceptionInInitializerError(e); }
+    }
 
     static int f(Object o, String n) throws Exception { Field x = o.getClass().getDeclaredField(n); x.setAccessible(true); return x.getInt(o); }
 
@@ -112,6 +122,51 @@ public class Golden {
                 out.println(sb.append("]}"));
                 for (BlockPos bp : blocks) w.setBlockToAir(bp);
                 a.setSneaking(false);
+                ox = pox; oz = poz; oy = FLOOR + 1;
+            } else if (h[0].equals("PLACE")) {
+                // PLACE name blocks x y z yaw pitch sneak; block lines "x y z". One right click with a block in hand.
+                int nb = Integer.parseInt(h[2]);
+                double pox = ox, poz = oz;
+                ox = sp.getX(); oz = sp.getZ(); oy = BLOCK_BASE;
+                List<BlockPos> blocks = new ArrayList<>();
+                for (int i = 0; i < nb; i++) {
+                    String[] t = in.readLine().trim().split(" ");
+                    BlockPos bp = new BlockPos(sp.getX() + Integer.parseInt(t[0]), BLOCK_BASE + Integer.parseInt(t[1]), sp.getZ() + Integer.parseInt(t[2]));
+                    w.setBlockState(bp, Blocks.stone.getDefaultState());
+                    blocks.add(bp);
+                }
+                // The placer must be a world entity so the server sees its body blocking the placement.
+                if (builder == null) { builder = mk(s, w, "c"); place(builder, 0.5, 0, 0.5, 0); w.spawnEntityInWorld(builder); }
+                EntityPlayerMP c = builder;
+                c.setSneaking(h[8].equals("1"));
+                place(c, Double.parseDouble(h[3]), Double.parseDouble(h[4]), Double.parseDouble(h[5]), Float.parseFloat(h[6]));
+                c.rotationPitch = Float.parseFloat(h[7]);
+                // EntityLivingBase.getLook reads the head yaw, which a real client keeps equal to its view yaw.
+                c.rotationYawHead = c.rotationYaw;
+                w.updateEntityWithOptionalForce(c, false);
+                Vec3 eye = new Vec3(c.posX, c.posY + c.getEyeHeight(), c.posZ), look = c.getLookVec();
+                MovingObjectPosition mop = w.rayTraceBlocks(eye, eye.addVector(look.xCoord * 4.5, look.yCoord * 4.5, look.zCoord * 4.5), false, false, true);
+                String res = "{\"name\":\"" + h[1] + "\",\"hit\":false,\"placed\":null}";
+                if (mop != null && mop.typeOfHit == MovingObjectPosition.MovingObjectType.BLOCK) {
+                    BlockPos bp = mop.getBlockPos(), tgt = bp.offset(mop.sideHit);
+                    boolean was = w.getBlockState(tgt).getBlock() == Blocks.stone;
+                    ItemStack stack = new ItemStack(Blocks.stone, 64);
+                    c.inventory.mainInventory[0] = stack; c.inventory.currentItem = 0;
+                    // Same packet and handler a vanilla client's right click reaches, including the server's own checks.
+                    HAS_MOVED.setBoolean(c.playerNetServerHandler, true);
+                    c.playerNetServerHandler.processPlayerBlockPlacement(new C08PacketPlayerBlockPlacement(bp, mop.sideHit.getIndex(), stack,
+                        (float)(mop.hitVec.xCoord - bp.getX()), (float)(mop.hitVec.yCoord - bp.getY()), (float)(mop.hitVec.zCoord - bp.getZ())));
+                    boolean now = !was && w.getBlockState(tgt).getBlock() == Blocks.stone;
+                    if (now) blocks.add(tgt);
+                    res = String.format(Locale.ROOT, "{\"name\":\"%s\",\"hit\":true,\"cell\":[%d,%d,%d],\"side\":%d,\"placed\":%s}", h[1],
+                        bp.getX() - sp.getX(), bp.getY() - BLOCK_BASE, bp.getZ() - sp.getZ(), mop.sideHit.getIndex(),
+                        now ? String.format("[%d,%d,%d]", tgt.getX() - sp.getX(), tgt.getY() - BLOCK_BASE, tgt.getZ() - sp.getZ()) : "null");
+                }
+                out.println(res);
+                for (BlockPos bp : blocks) w.setBlockToAir(bp);
+                c.setSneaking(false);
+                // Park the builder far above so it cannot push the players used by other scenarios.
+                c.setPosition(c.posX, 200, c.posZ); w.updateEntityWithOptionalForce(c, false);
                 ox = pox; oz = poz; oy = FLOOR + 1;
             } else if (h[0].equals("ATK")) {
                 // ATK name dx dz yaw sprint crit armor block gap vair

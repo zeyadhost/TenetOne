@@ -1,4 +1,5 @@
 """Scripted inputs replayed by both the real game (harness/java) and the simulator."""
+import math
 import random
 
 rng = random.Random(189)
@@ -75,3 +76,35 @@ for i in range(10):
             yaw += rng.uniform(-25, 25)
             seq.append(k + (round(yaw, 3), sneak))
     bmove(f"b_rand{i}", blocks, (0.5, 0, 0.5), seq[:120])
+
+
+# PLACE name blocks x y z yaw pitch sneak, then block lines: one right click holding a block.
+def place(name, blocks, pos, yaw, pitch, sneak):
+    blocks = sorted(set(blocks))
+    print("PLACE", name, len(blocks), *pos, yaw, pitch, sneak)
+    for b in blocks:
+        print(*b)
+place("p_own_feet", slab, (0.5, 0, 0.5), 0, 90, 0)
+place("p_floor_ahead", slab, (0.5, 0, 0.5), 0, 45, 0)
+place("p_bridge_back", strip, (0.5, 0, 5.7), 180, 78, 1)
+place("p_bridge_top_face", strip, (0.5, 0, 5.75), 180, 81.5, 1)
+place("p_bridge_side_face", strip, (0.5, 0, 6.25), 180, 83, 1)
+place("p_bridge_overhang_miss", strip, (0.5, 0, 6.25), 180, 60, 1)
+place("p_tower_midjump", slab, (0.5, 1.2, 0.5), 0, 90, 0)
+place("p_out_of_reach", slab, (0.5, 3.2, 0.5), 0, 90, 0)
+place("p_sky", slab, (0.5, 0, 0.5), 0, -60, 0)
+for i in range(150):
+    blocks = [(x, y, z) for x in range(-3, 4) for z in range(-3, 4) for y in range(-1, rng.choice([-1, 0, 0, 0, 1, 2]))]
+    blocks += [(0, -1, 0)]
+    pos = (round(rng.uniform(0.31, 0.69), 3), round(rng.choice([0, 0, 0.42, 0.75, 1.1, 1.25]), 3), round(rng.uniform(0.31, 0.69), 3))
+    place(f"p_rand{i}", blocks, pos, round(rng.uniform(-180, 180), 2), round(rng.triangular(-40, 90, 70), 2), rng.randint(0, 1))
+# Backward bridging poses: sneaking past the end of a strip, looking back and down at its last block.
+for i in range(150):
+    pos = (round(rng.uniform(0.25, 0.75), 3), 0, round(rng.uniform(5.7, 6.29), 3))
+    place(f"p_edge{i}", strip, pos, round(180 + rng.uniform(-50, 50), 2), round(rng.uniform(55, 90), 2), rng.randint(0, 1))
+# The side face of the last block is a thin band from there; aim into it and just around it.
+for i in range(80):
+    over, eye = rng.uniform(0.02, 0.29), 1.54 if i % 4 else 1.62
+    pitch = math.degrees(math.atan2(eye + rng.uniform(-0.15, 1.15), over))
+    place(f"p_side{i}", strip, (round(0.5 + rng.uniform(-0.2, 0.2), 3), 0, round(6 + over, 3)),
+          round(180 + rng.uniform(-25, 25), 2), round(pitch, 2), int(i % 4 != 0))
