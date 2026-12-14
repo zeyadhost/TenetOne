@@ -1,0 +1,15 @@
+[project]
+name = "mcpvp"
+version = "0.1.0"
+description = "From-scratch RL agent for Minecraft Java 1.8.9 PvP"
+requires-python = ">=3.10"
+dependencies = ["numpy", "torch", "pyyaml"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.setuptools.packages.find]
+include = ["mcpvp*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

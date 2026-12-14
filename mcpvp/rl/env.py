@@ -1,0 +1,185 @@
+"""Observation, action and reward layer over DuelSim.
+
+Observations contain only what a player can read off the screen: own state, and the
+opponent as rendered on the own client (delayed by both latencies plus interpolation).
+Opponent health, server-side flags and undelayed positions are never exposed.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from mcpvp.sim.duel import HIST, DuelSim, Rules
+
+# Mouse movement per tick in degrees. Asymmetric-free, fine near zero for tracking,
+# coarse at the ends for flicks. 45 deg/tick is 900 deg/s, within fast human flicks.
+YAW_BINS = np.array([-45, -20, -10, -5, -2, -0.5, 0, 0.5, 2, 5, 10, 20, 45], np.float32)
+PITCH_BINS = np.array([-20, -8, -3, -1, 0, 1, 3, 8, 20], np.float32)
+# forward, strafe, jump, sprint, sneak, attack, use, yaw, pitch
+ACTION_DIMS = (3, 3, 2, 2, 2, 2, 2, len(YAW_BINS), len(PITCH_BINS))
+OBS_DIM = 40
+
+POS_SCALE = 1.0 / 8.0
+VEL_SCALE = 3.0
+HURT_TICKS = 10
+
+
+@dataclass
+class RewardCfg:
+    win: float = 1.0
+    damage: float = 1.0        # per full health bar of damage difference
+    approach: float = 0.02     # per block closed while out of reach (potential based)
+    aim: float = 0.002         # per tick, scaled by how centred the opponent is
+
+
+def wrap(a):
+    return (a + 180.0) % 360.0 - 180.0
+
+
+class DuelEnv:
+    def __init__(self, n: int, rules: Rules, reward: RewardCfg | None = None, seed: int = 0,
+                 start_dist=None, yaw_noise: float = 180.0, max_latency: int = 2):
+        self.n, self.rules, self.rw = n, rules, reward or RewardCfg()
+        self.sim = DuelSim(n, rules, seed)
+        self.rng = np.random.default_rng(seed + 1)
+        self.start_dist, self.yaw_noise, self.max_latency = start_dist, yaw_noise, max_latency
+        self.hurt = np.zeros((n, 2), np.int32)       # own red-flash timer
+        self.opp_hurt = np.zeros((n, 2), np.int32)   # opponent red-flash timer as seen
+        self.prev_dist = np.zeros((n, 2))
+        self.ep_stats = {}
+        self._reset(np.ones(n, bool))
+        self._geom()
+        self.prev_dist = self.dist.copy()
+
+    def _reset(self, mask):
+        k = int(mask.sum())
+        if not k:
+            return
+        d = None if self.start_dist is None else self.rng.uniform(*self.start_dist, k)
+        lat = self.rng.integers(0, self.max_latency + 1, (k, 2))
+        self.sim.reset(mask, dist=d, lat=lat, yaw_noise=self.yaw_noise)
+        self.hurt[mask] = 0
+        self.opp_hurt[mask] = 0
+
+    def _seen(self, back=0):
+        s = self.sim
+        d = s.lat + s.lat[:, ::-1] + self.rules.entity_view_delay
+        idx = ((s.t[:, None] - 1 - d - back) % HIST)[:, :, None]
+        take = lambda a: np.take_along_axis(a[:, ::-1], idx, 2)[:, :, 0]
+        pos = np.take_along_axis(s.h_pos[:, ::-1], idx[..., None], 2)[:, :, 0]
+        return pos, take(s.h_yaw), take(s.h_ground), take(s.h_block)
+
+    def _geom(self):
+        s = self.sim
+        self.opp, self.opp_yaw, self.opp_ground, self.opp_block = self._seen()
+        self.opp_prev = self._seen(1)[0]
+        rel = self.opp - s.pos
+        self.rel = rel
+        self.hdist = np.hypot(rel[..., 0], rel[..., 2])
+        self.dist = np.sqrt((rel ** 2).sum(-1))
+        self.want_yaw = np.degrees(np.arctan2(-rel[..., 0], rel[..., 2]))
+        # Aim at chest height from the eye.
+        self.want_pitch = -np.degrees(np.arctan2(rel[..., 1] + 1.0 - 1.62, np.maximum(self.hdist, 1e-6)))
+        self.yaw_err = wrap(self.want_yaw - s.yaw)
+        self.pitch_err = self.want_pitch - s.pitch
+
+    def obs(self):
+        s, r = self.sim, self.rules
+        yr = np.radians(s.yaw.astype(np.float64))
+        sy, cy = np.sin(yr), np.cos(yr)
+
+        def local(v):  # world xz -> (forward, right) in the own view frame
+            return -sy * v[..., 0] + cy * v[..., 2], -cy * v[..., 0] - sy * v[..., 2]
+
+        rf, rr = local(self.rel)
+        vf, vr = local(s.mot)
+        ov = self.opp - self.opp_prev
+        of, orr = local(ov)
+        ye, oy = np.radians(self.yaw_err), np.radians(wrap(self.opp_yaw - self.want_yaw))
+        half = r.platform_half
+        cols = [
+            rf * POS_SCALE, rr * POS_SCALE, self.rel[..., 1] * 0.5, self.dist * POS_SCALE,
+            np.clip(self.dist - r.reach, -3, 3) / 3.0,
+            np.sin(ye), np.cos(ye), np.clip(self.yaw_err / 30.0, -1, 1), np.clip(self.yaw_err / 5.0, -1, 1),
+            np.clip(self.pitch_err / 30.0, -1, 1), np.clip(self.pitch_err / 5.0, -1, 1), s.pitch / 90.0,
+            vf * VEL_SCALE, vr * VEL_SCALE, s.mot[..., 1] * VEL_SCALE,
+            of * VEL_SCALE, orr * VEL_SCALE, ov[..., 1] * VEL_SCALE,
+            np.sin(oy), np.cos(oy), self.opp_ground, self.opp_block,
+            s.on_ground, s.sprint, s.using, s.click_delay / 10.0, s.jump_ticks / 10.0,
+            s.fall / 3.0, s.pos[..., 1] * 0.5,
+            s.health / r.max_health, self.hurt / HURT_TICKS, self.opp_hurt / HURT_TICKS,
+            s.pos[..., 0] / half, s.pos[..., 2] / half, sy, cy,
+            (half - np.abs(s.pos[..., 0])) * POS_SCALE, (half - np.abs(s.pos[..., 2])) * POS_SCALE,
+            np.broadcast_to((s.t / r.max_ticks)[:, None], (self.n, 2)),
+            np.full((self.n, 2), 1.0 if r.walls else 0.0),
+        ]
+        o = np.stack([np.asarray(c, np.float32) for c in cols], -1)
+        assert o.shape[-1] == OBS_DIM
+        return o
+
+    def step(self, act):
+        """act: int array (N, 2, 9). Returns reward (N,2), done (N,), info."""
+        s, rw = self.sim, self.rw
+        a = act
+        hp0 = s.health.copy()
+        new = s.step(a[..., 0] - 1, a[..., 1] - 1, a[..., 2] == 1, a[..., 3] == 1, a[..., 4] == 1,
+                     a[..., 5] == 1, a[..., 6] == 1, YAW_BINS[a[..., 7]], PITCH_BINS[a[..., 8]])
+        ev = s.ev
+        took = np.maximum(hp0 - s.health, 0) / self.rules.max_health
+        gave = took[:, ::-1]
+        rew = rw.damage * (gave - took)
+        if not self.rules.damage_enabled:
+            h = ev["hit"].astype(np.float64) / max(self.rules.hits_to_win, 1)
+            rew = rw.damage * (h - h[:, ::-1])
+        self.hurt = np.where(ev["hit"][:, ::-1], HURT_TICKS, np.maximum(self.hurt - 1, 0))
+        self.opp_hurt = np.where(ev["hit"], HURT_TICKS, np.maximum(self.opp_hurt - 1, 0))
+        self._geom()
+        far = self.prev_dist > self.rules.reach
+        rew = rew + rw.approach * np.where(far, np.clip(self.prev_dist - self.dist, -1, 1), 0.0)
+        rew = rew + rw.aim * np.clip(1.0 - np.abs(self.yaw_err) / 30.0, 0, 1)
+        w = s.winner
+        fin = new
+        rew[fin & (w == 0), 0] += rw.win
+        rew[fin & (w == 0), 1] -= rw.win
+        rew[fin & (w == 1), 1] += rw.win
+        rew[fin & (w == 1), 0] -= rw.win
+        info = dict(done=fin.copy(), winner=w.copy(), length=s.t.copy(), hits=s.hits.copy(),
+                    hit=ev["hit"].copy(), crit=ev["crit"].copy(), sprint_hit=ev["sprint_hit"].copy(),
+                    swing=ev["swing"].copy())
+        self._reset(fin)
+        if fin.any():
+            self._geom()
+        self.prev_dist = self.dist.copy()
+        return rew.astype(np.float32), fin, info
+
+
+# --------------------------------------------------------------------------- bots
+# Scripted opponents: curriculum targets and fixed yardsticks for evaluation only.
+# They never produce training labels and are not part of the learned policy.
+BOTS = ("idle", "chaser", "strafer")
+
+
+def _bin(target, bins):
+    return np.abs(bins[None, :] - target[:, None]).argmin(1)
+
+
+def bot_actions(kind: str, env: DuelEnv, side: int, rng: np.random.Generator):
+    n = env.n
+    a = np.zeros((n, 9), np.int64)
+    a[:, 0] = a[:, 1] = 1
+    a[:, 7], a[:, 8] = len(YAW_BINS) // 2, len(PITCH_BINS) // 2
+    if kind == "idle":
+        return a
+    ye = env.yaw_err[:, side] + rng.normal(0, 2.0, n)
+    pe = env.pitch_err[:, side] + rng.normal(0, 1.0, n)
+    a[:, 7], a[:, 8] = _bin(ye.astype(np.float32), YAW_BINS), _bin(pe.astype(np.float32), PITCH_BINS)
+    a[:, 0] = 2
+    a[:, 3] = 1
+    close = env.dist[:, side] < env.rules.reach + 0.5
+    a[:, 5] = close & (rng.random(n) < 0.5)   # ~10 CPS with jitter
+    if kind == "strafer":
+        phase = ((env.sim.t // 12) + np.arange(n)) % 3
+        a[:, 1] = np.where(close, phase, 1)
+        a[:, 2] = rng.random(n) < 0.05
+    return a

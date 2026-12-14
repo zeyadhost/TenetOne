@@ -1,0 +1,313 @@
+"""PPO with league self-play, curriculum, evaluation, Elo, checkpoints and auto-resume."""
+from __future__ import annotations
+
+import argparse
+import copy
+import glob
+import json
+import os
+import time
+
+import numpy as np
+import torch
+import yaml
+
+from mcpvp.rl.env import ACTION_DIMS, BOTS, OBS_DIM, DuelEnv, RewardCfg, bot_actions
+from mcpvp.rl.model import Policy
+from mcpvp.rl.vec import VecDuelEnv
+from mcpvp.sim.duel import Rules
+
+ELO_START, ELO_K = 1000.0, 24.0
+
+
+def make_env(cfg, stage, n, seed):
+    return DuelEnv(n, Rules(**stage["rules"]), RewardCfg(**cfg["reward"]), seed=seed,
+                   start_dist=stage.get("start_dist"), yaw_noise=stage.get("yaw_noise", 180.0),
+                   max_latency=cfg["max_latency"])
+
+
+def split_envs(n, mix, pool_ready):
+    """Assign contiguous env slices to opponent kinds. Pool share falls back to mirror until snapshots exist."""
+    mix = dict(mix)
+    if not pool_ready and "pool" in mix:
+        mix["mirror"] = mix.get("mirror", 0) + mix.pop("pool")
+    tot, out, start = sum(mix.values()), {}, 0
+    kinds = list(mix)
+    for i, k in enumerate(kinds):
+        end = n if i == len(kinds) - 1 else start + int(round(n * mix[k] / tot))
+        out[k] = np.arange(start, end)
+        start = end
+    return out
+
+
+class Trainer:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        torch.manual_seed(cfg["seed"])
+        self.rng = np.random.default_rng(cfg["seed"])
+        self.policy = Policy(cfg["hidden"]).to(self.dev)
+        p = cfg["ppo"]
+        self.opt = torch.optim.Adam(self.policy.parameters(), lr=p["lr"], eps=1e-5)
+        self.amp = bool(p["amp"]) and self.dev.type == "cuda"
+        self.scaler = torch.amp.GradScaler("cuda", enabled=self.amp)
+        self.it, self.steps, self.stage_i = 0, 0, 0
+        self.pool: list[dict] = []          # {name, state}
+        self.elo = {b: ELO_START for b in BOTS}
+        self.elo["learner"] = ELO_START
+        self.best_elo = -1e9
+        self.dir = cfg["run_dir"]
+        os.makedirs(os.path.join(self.dir, "pool"), exist_ok=True)
+        self.resume()
+        self.env = VecDuelEnv(cfg["n_envs"], cfg["workers"], cfg["reward"], cfg["max_latency"], cfg["seed"])
+        self.env.configure(self.stage, 1000 * self.stage_i + self.it)
+        self.opp_net = Policy(cfg["hidden"]).to(self.dev).eval()
+
+    @property
+    def stage(self):
+        return self.cfg["stages"][self.stage_i]
+
+    # ------------------------------------------------------------ persistence
+    def save(self, tag=None):
+        state = dict(model=self.policy.state_dict(), opt=self.opt.state_dict(), scaler=self.scaler.state_dict(),
+                     it=self.it, steps=self.steps, stage=self.stage_i, elo=self.elo, best_elo=self.best_elo,
+                     pool=[p["name"] for p in self.pool], cfg=self.cfg)
+        path = os.path.join(self.dir, f"{tag or f'ckpt_{self.it:07d}'}.pt")
+        torch.save(state, path + ".tmp")
+        os.replace(path + ".tmp", path)   # atomic: a crash mid-write never corrupts the resume point
+        if tag is None:
+            for old in sorted(glob.glob(os.path.join(self.dir, "ckpt_*.pt")))[:-self.cfg["checkpoint"]["keep"]]:
+                os.remove(old)
+
+    def resume(self):
+        ck = sorted(glob.glob(os.path.join(self.dir, "ckpt_*.pt")))
+        if not ck:
+            return
+        s = torch.load(ck[-1], map_location=self.dev, weights_only=False)
+        self.policy.load_state_dict(s["model"])
+        self.opt.load_state_dict(s["opt"])
+        self.scaler.load_state_dict(s["scaler"])
+        self.it, self.steps, self.stage_i = s["it"], s["steps"], s["stage"]
+        self.elo, self.best_elo = s["elo"], s["best_elo"]
+        for name in s["pool"]:
+            f = os.path.join(self.dir, "pool", name + ".pt")
+            if os.path.exists(f):
+                self.pool.append(dict(name=name, state=torch.load(f, map_location=self.dev)))
+        print(f"resumed {ck[-1]} it={self.it} steps={self.steps} stage={self.stage['name']}", flush=True)
+
+    def snapshot(self):
+        name = f"snap_{self.it:07d}"
+        state = copy.deepcopy(self.policy.state_dict())
+        torch.save(state, os.path.join(self.dir, "pool", name + ".pt"))
+        self.pool.append(dict(name=name, state=state))
+        self.elo[name] = self.elo["learner"]
+        if len(self.pool) > self.cfg["pool"]["size"]:
+            # Keep the oldest and newest; thin the middle so the pool spans the whole history.
+            drop = self.pool.pop(int(self.rng.integers(1, len(self.pool) - 1)))
+            os.remove(os.path.join(self.dir, "pool", drop["name"] + ".pt"))
+
+    # ---------------------------------------------------------------- acting
+    @torch.no_grad()
+    def infer(self, net, obs_np, greedy=False):
+        obs = torch.from_numpy(obs_np).to(self.dev)
+        with torch.autocast("cuda", dtype=torch.float16, enabled=self.amp):
+            a, logp = net.act(obs, greedy)
+            v = net.value(obs)
+        return a.cpu().numpy(), logp.cpu().numpy(), v.cpu().numpy()
+
+    def opponent_actions(self, obs, groups, pool_pick, act):
+        if "pool" in groups and len(groups["pool"]):
+            for part, snap in zip(np.array_split(groups["pool"], len(pool_pick)), pool_pick):
+                if len(part):
+                    self.opp_net.load_state_dict(snap["state"])
+                    act[part, 1] = self.infer(self.opp_net, obs[part, 1])[0]
+
+    # -------------------------------------------------------------- training
+    def iteration(self):
+        cfg, p, env = self.cfg, self.cfg["ppo"], self.env
+        n, T = env.n, cfg["rollout"]
+        groups = split_envs(n, self.stage["opponents"], bool(self.pool))
+        mirror = groups.get("mirror", np.arange(0))
+        k = min(cfg["pool"]["per_iter"], len(self.pool))
+        pool_pick = [self.pool[i] for i in self.rng.choice(len(self.pool), k, replace=False)] if k else []
+        kind = np.full(n, -1, np.int8)
+        for i, b in enumerate(BOTS):
+            kind[groups.get(b, np.arange(0))] = i
+        env.set_kinds(kind)   # workers drive the scripted opponents themselves
+        valid = np.zeros((n, 2), bool)
+        valid[:, 0] = True
+        valid[mirror, 1] = True
+        B = dict(obs=np.zeros((T, n, 2, OBS_DIM), np.float32), act=np.zeros((T, n, 2, len(ACTION_DIMS)), np.int64),
+                 logp=np.zeros((T, n, 2), np.float32), val=np.zeros((T + 1, n, 2), np.float32),
+                 rew=np.zeros((T, n, 2), np.float32), done=np.zeros((T, n), bool))
+        st = dict(ep=0, win=0, loss=0, len=0, hits=0, crit=0, sprint_hit=0, swing=0)
+        self.policy.eval()
+        t0 = time.time()
+
+        def learner_forward(obs):
+            a = np.zeros((n, 2, len(ACTION_DIMS)), np.int64)
+            lp, v = np.zeros((n, 2), np.float32), np.zeros((n, 2), np.float32)
+            batch = np.concatenate([obs[:, 0], obs[mirror, 1]])
+            aa, ll, vv = self.infer(self.policy, batch)
+            a[:, 0], lp[:, 0], v[:, 0] = aa[:n], ll[:n], vv[:n]
+            a[mirror, 1], lp[mirror, 1], v[mirror, 1] = aa[n:], ll[n:], vv[n:]
+            return a, lp, v
+
+        for t in range(T):
+            obs = env.obs()
+            act, lp, v = learner_forward(obs)
+            self.opponent_actions(obs, groups, pool_pick, act)
+            rew, done, info = env.step(act)
+            B["obs"][t], B["act"][t], B["logp"][t], B["val"][t], B["rew"][t], B["done"][t] = obs, act, lp, v, rew, done
+            d = info["done"]
+            st["ep"] += int(d.sum())
+            st["win"] += int((info["winner"][d] == 0).sum())
+            st["loss"] += int((info["winner"][d] == 1).sum())
+            st["len"] += int(info["length"][d].sum())
+            for key in ("hit", "crit", "sprint_hit", "swing"):
+                st[{"hit": "hits"}.get(key, key)] += int(info[key][:, 0].sum())
+        B["val"][T] = learner_forward(env.obs())[2]
+        t_col = time.time() - t0
+        # GAE; an env's `done` ends the episode for both sides.
+        adv = np.zeros((T, n, 2), np.float32)
+        last = np.zeros((n, 2), np.float32)
+        for t in reversed(range(T)):
+            nd = (~B["done"][t])[:, None].astype(np.float32)
+            delta = B["rew"][t] + p["gamma"] * B["val"][t + 1] * nd - B["val"][t]
+            last = delta + p["gamma"] * p["lam"] * nd * last
+            adv[t] = last
+        ret = adv + B["val"][:T]
+        m = np.broadcast_to(valid, (T, n, 2))
+        to = lambda x: torch.from_numpy(np.ascontiguousarray(x[m])).to(self.dev)
+        obs_t, act_t, logp_t, adv_t, ret_t = to(B["obs"]), to(B["act"]), to(B["logp"]), to(adv), to(ret)
+        adv_t = (adv_t - adv_t.mean()) / (adv_t.std() + 1e-8)
+        N = obs_t.shape[0]
+        self.policy.train()
+        t1 = time.time()
+        agg = dict(pl=0.0, vl=0.0, ent=0.0, kl=0.0, clipfrac=0.0)
+        nb = 0
+        for _ in range(p["epochs"]):
+            perm = torch.randperm(N, device=self.dev)
+            for i in range(0, N, p["minibatch"]):
+                j = perm[i:i + p["minibatch"]]
+                with torch.autocast("cuda", dtype=torch.float16, enabled=self.amp):
+                    logp, ent, val = self.policy.evaluate(obs_t[j], act_t[j])
+                ratio = (logp - logp_t[j]).exp()
+                pl = -torch.min(ratio * adv_t[j], ratio.clamp(1 - p["clip"], 1 + p["clip"]) * adv_t[j]).mean()
+                vl = 0.5 * (val - ret_t[j]).pow(2).mean()
+                loss = pl + p["vf_coef"] * vl - p["ent_coef"] * ent.mean()
+                self.opt.zero_grad(set_to_none=True)
+                self.scaler.scale(loss).backward()
+                self.scaler.unscale_(self.opt)
+                torch.nn.utils.clip_grad_norm_(self.policy.parameters(), p["max_grad_norm"])
+                self.scaler.step(self.opt)
+                self.scaler.update()
+                agg["pl"] += pl.item(); agg["vl"] += vl.item(); agg["ent"] += ent.mean().item()
+                agg["kl"] += (logp_t[j] - logp).mean().item()
+                agg["clipfrac"] += ((ratio - 1).abs() > p["clip"]).float().mean().item()
+                nb += 1
+        t_opt = time.time() - t1
+        self.it += 1
+        self.steps += N
+        ep = max(st["ep"], 1)
+        var_ret = float(np.var(ret[m]))
+        return dict(it=self.it, steps=self.steps, stage=self.stage["name"],
+                    collect_sps=int(N / t_col), consume_sps=int(N * p["epochs"] / t_opt),
+                    overall_sps=int(N / (t_col + t_opt)),
+                    reward_mean=float(B["rew"][m].mean()), episodes=st["ep"],
+                    train_win=st["win"] / ep, train_loss=st["loss"] / ep, ep_len=st["len"] / ep,
+                    hits_per_ep=st["hits"] / ep, accuracy=st["hits"] / max(st["swing"], 1),
+                    cps=st["swing"] / (T * n) * 20.0, crit_rate=st["crit"] / max(st["hits"], 1),
+                    sprint_hit_rate=st["sprint_hit"] / max(st["hits"], 1),
+                    explained_var=1.0 - float(np.var((ret - B["val"][:T])[m])) / (var_ret + 1e-8),
+                    **{k_: v_ / nb for k_, v_ in agg.items()})
+
+    # ------------------------------------------------------------ evaluation
+    def play(self, opp, n_games_env, seed, stage=None):
+        """Learner (side 0) vs `opp` (bot name or snapshot dict) on held-out seeds. Returns win/draw/loss fractions."""
+        ev = self.cfg["eval"]
+        env = make_env(self.cfg, stage or self.stage, n_games_env, seed)
+        rng = np.random.default_rng(seed)
+        res = np.full(env.n, -2)
+        if not isinstance(opp, str):
+            self.opp_net.load_state_dict(opp["state"])
+        for _ in range(ev["max_ticks"]):
+            obs = env.obs()
+            act = np.zeros((env.n, 2, len(ACTION_DIMS)), np.int64)
+            act[:, 0] = self.infer(self.policy, obs[:, 0])[0]
+            act[:, 1] = bot_actions(opp, env, 1, rng) if isinstance(opp, str) else self.infer(self.opp_net, obs[:, 1])[0]
+            _, done, info = env.step(act)
+            first = done & (res == -2)
+            res[first] = info["winner"][first]
+            if (res != -2).all():
+                break
+        fin = res != -2
+        return float((res[fin] == 0).mean()), float((res[fin] == -1).mean()), float((res[fin] == 1).mean())
+
+    def evaluate(self):
+        ev = self.cfg["eval"]
+        self.policy.eval()
+        out, opps = {}, list(BOTS)
+        k = min(4, len(self.pool))
+        if k:
+            opps += [self.pool[i] for i in sorted(self.rng.choice(len(self.pool), k, replace=False))]
+        deltas = {}
+        for i, o in enumerate(opps):
+            name = o if isinstance(o, str) else o["name"]
+            w, d, l = self.play(o, ev["n_envs"], ev["seed"] + i)
+            out[name] = dict(win=w, draw=d, loss=l)
+            score = w + 0.5 * d
+            exp = 1.0 / (1.0 + 10 ** ((self.elo[name] - self.elo["learner"]) / 400.0))
+            deltas[name] = ELO_K * (score - exp)
+        for name, dlt in deltas.items():
+            self.elo["learner"] += dlt
+            self.elo[name] -= dlt
+        return out
+
+    def run(self):
+        cfg = self.cfg
+        log = open(os.path.join(self.dir, "metrics.jsonl"), "a")
+        while self.steps < cfg["total_steps"]:
+            m = self.iteration()
+            if self.it % cfg["pool"]["snapshot_every"] == 0:
+                self.snapshot()
+            if self.it % cfg["eval"]["every"] == 0:
+                res = self.evaluate()
+                m["eval"], m["elo"] = res, round(self.elo["learner"], 1)
+                if self.elo["learner"] > self.best_elo:
+                    self.best_elo = self.elo["learner"]
+                    self.save("best")
+                pr = self.stage.get("promote")
+                if pr and res[pr["vs"]]["win"] >= pr["win_rate"]:
+                    self.stage_i += 1
+                    m["promoted_to"] = self.stage["name"]
+                    self.env.configure(self.stage, 1000 * self.stage_i + self.it)
+            if self.it % cfg["checkpoint"]["every"] == 0:
+                self.save()
+            log.write(json.dumps(m) + "\n")
+            log.flush()
+            if self.it % 5 == 0 or "eval" in m:
+                keys = ("it", "steps", "stage", "overall_sps", "train_win", "ep_len", "hits_per_ep", "accuracy", "ent", "kl", "explained_var")
+                print(" ".join(f"{k}={m[k]:.3g}" if isinstance(m[k], float) else f"{k}={m[k]}" for k in keys), flush=True)
+                if "eval" in m:
+                    print("  eval", {k: round(v["win"], 3) for k, v in m["eval"].items()}, "elo", m["elo"], m.get("promoted_to", ""), flush=True)
+        self.save()
+        self.env.close()
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default="configs/duel.yaml")
+    ap.add_argument("--set", nargs="*", default=[], help="overrides, e.g. n_envs=256 total_steps=1e6")
+    a = ap.parse_args()
+    cfg = yaml.safe_load(open(a.config))
+    for kv in a.set:
+        k, v = kv.split("=", 1)
+        cfg[k] = yaml.safe_load(v)
+    cfg["total_steps"] = float(cfg["total_steps"])
+    os.makedirs(cfg["run_dir"], exist_ok=True)
+    Trainer(cfg).run()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,57 @@
+# Sized for 32 vCPU / 128 GB RAM / Tesla T4 16 GB.
+run_dir: runs/duel
+seed: 1
+n_envs: 16384
+workers: 24          # simulation processes; leaves cores for the learner and evaluation
+rollout: 64            # ticks per iteration (3.2 s of game time per env)
+total_steps: 2.0e9     # learner timesteps
+hidden: [512, 512, 512]
+ppo:
+  lr: 2.0e-4
+  gamma: 0.995         # ~10 s horizon at 20 ticks/s
+  lam: 0.95
+  clip: 0.2
+  epochs: 2
+  minibatch: 32768
+  ent_coef: 0.01
+  vf_coef: 0.5
+  max_grad_norm: 0.5
+  amp: true            # FP16 autocast; T4 has no BF16
+reward: {win: 1.0, damage: 1.0, approach: 0.02, aim: 0.002}
+pool:
+  size: 24             # historical snapshots kept as opponents
+  snapshot_every: 25   # iterations
+  per_iter: 4          # distinct snapshots faced each iteration
+eval:
+  every: 25
+  n_envs: 1024
+  seed: 900001         # never used for training resets
+  max_ticks: 2600
+checkpoint: {every: 25, keep: 5}
+max_latency: 2         # one-way latency sampled per player in ticks (0-100 ms)
+# Opponent mix per stage: fractions of envs. "mirror" = current policy on both sides
+# (both sides train), "pool" = frozen snapshots, others are scripted yardsticks.
+stages:
+  - name: hit_a_target
+    rules: {walls: true, armor_points: 0, max_ticks: 600}
+    start_dist: [2.0, 5.0]
+    yaw_noise: 60.0
+    opponents: {idle: 0.5, chaser: 0.2, mirror: 0.3}
+    promote: {vs: idle, win_rate: 0.9}
+  - name: chase_and_trade
+    rules: {walls: true, armor_points: 0, max_ticks: 900}
+    start_dist: [2.0, 10.0]
+    yaw_noise: 180.0
+    opponents: {chaser: 0.3, strafer: 0.1, mirror: 0.4, pool: 0.2}
+    promote: {vs: chaser, win_rate: 0.75}
+  - name: armored_duel
+    rules: {walls: true, armor_points: 20, max_ticks: 2400}
+    start_dist: [2.0, 12.0]
+    yaw_noise: 180.0
+    opponents: {chaser: 0.1, strafer: 0.1, mirror: 0.5, pool: 0.3}
+    promote: {vs: strafer, win_rate: 0.85}
+  - name: league
+    rules: {walls: true, armor_points: 20, max_ticks: 2400}
+    start_dist: [2.0, 12.0]
+    yaw_noise: 180.0
+    opponents: {strafer: 0.1, mirror: 0.5, pool: 0.4}

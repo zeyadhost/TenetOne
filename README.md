@@ -1,0 +1,53 @@
+# mc-pvp-ai
+
+A Minecraft Java 1.8.9 PvP agent trained from randomly initialised weights with
+reinforcement learning and self-play. No existing bot or pretrained model supplies behaviour.
+
+## Status
+
+Working: a vectorised 1.8.9 melee duel simulator checked tick-for-tick against the real game
+classes, PPO with league self-play, a staged curriculum, held-out evaluation with Elo,
+checkpointing and auto-resume.
+
+Not built yet: a bridge to a live 1.8.9 server/client (so the agent cannot be played against
+yet), blocks and bridging, projectiles, potions, other game modes, imitation learning from
+recordings, recurrent memory for opponent modelling, and the technique database beyond
+`docs/mechanics.md`.
+
+## Layout
+
+| Path | Purpose |
+|---|---|
+| `mcpvp/sim/duel.py` | Vectorised 1.8.9 duel simulator (movement, melee, knockback, latency) |
+| `mcpvp/rl/env.py` | Player-visible observations, key/mouse actions, rewards, scripted yardstick bots |
+| `mcpvp/rl/vec.py` | Multi-process environment over shared memory |
+| `mcpvp/rl/model.py` | Actor-critic network |
+| `mcpvp/rl/train.py` | PPO, opponent pool, curriculum, evaluation, Elo, checkpoints |
+| `configs/duel.yaml` | Experiment configuration |
+| `harness/java/Golden.java` | Replays scripted inputs through the real 1.8.9 server classes |
+| `docs/mechanics.md` | Verified mechanics with source methods |
+| `docs/rocket_league_training_methodology.md` | What was carried over from the RLGym tutorial |
+
+## Setup
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install torch --index-url https://download.pytorch.org/whl/cu130
+.venv/bin/pip install -e '.[dev]'
+.venv/bin/pytest -q
+```
+
+## Train
+
+```bash
+.venv/bin/python -m mcpvp.rl.train --config configs/duel.yaml
+```
+
+Rerunning the same command resumes from the newest checkpoint in `run_dir`. Metrics are
+appended to `<run_dir>/metrics.jsonl`.
+
+## Regenerating golden traces
+
+Mojang jars and decompiled sources are not in this repository. `scripts/golden.sh` expects
+`$MC189/server-mcp.jar`: the 1.8.9 server jar remapped to MCP stable_22 names with
+SpecialSource. The recorded traces in `tests/golden/` are enough to run the tests.
