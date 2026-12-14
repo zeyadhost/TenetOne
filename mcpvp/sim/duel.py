@@ -17,10 +17,21 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from mcpvp.sim.world import Voxels, box_at
+
 F = np.float32
 _SIN = np.sin(np.arange(65536, dtype=np.float64) * np.pi * 2.0 / 65536.0).astype(F)
 _K = F(10430.378)
-DEG = F(np.pi) / F(180.0)  # (float)Math.PI / 180.0F
+PI_F = F(np.pi)
+
+
+def rad(yaw):
+    """yaw * (float)Math.PI / 180.0F, evaluated left to right as Java does.
+
+    Folding the constants changes the last float bit, which can move MathHelper's sine
+    table lookup by one entry.
+    """
+    return yaw * PI_F / F(180.0)
 SPRINT_SPEED = F(np.float64(F(0.1)) * (1.0 + np.float64(F(0.3))))
 AIR_SPRINT = F(np.float64(F(0.02)) + np.float64(F(0.02)) * 0.3)
 HIST = 16  # ring length for packets / position history
@@ -55,6 +66,10 @@ class Rules:
     max_hurt_resistant: int = 20
     entity_view_delay: int = 2      # tracker period (2 ticks) + interpolation, in ticks
     max_ticks: int = 1200           # 60 s
+    voxel: bool = False             # True: block world with real collision instead of the analytic floor
+    grid_size: tuple = (40, 24, 40)
+    grid_origin: tuple = (-20, -12, -20)
+    void_y: float = -1.0            # feet below this height count as fallen
 
 
 class DuelSim:
@@ -98,10 +113,27 @@ class DuelSim:
         self.winner = np.full(n, -1, np.int8)
         self.ev = {}
         self._ar = np.arange(n)
+        self.world = Voxels(n, self.r.grid_size, self.r.grid_origin) if self.r.voxel else None
+        self.template = self._arena() if self.r.voxel else None
+        self.bb_lo, self.bb_hi = box_at(self.pos)
         # Live play: a real server replaces _server() and supplies the rendered opponent.
         self.server_enabled = True
         self.seen_override = None
         self.reset(np.ones(n, bool))
+
+    def _arena(self):
+        """Default block layout: square floor, optionally walled, matching the analytic arena."""
+        r = self.r
+        w = Voxels(1, r.grid_size, r.grid_origin)
+        h = int(r.platform_half)
+        ax = np.arange(-h, h)
+        w.set(0, np.stack(np.meshgrid(ax, [-1], ax, indexing="ij"), -1).reshape(-1, 3))
+        if r.walls:
+            ring = np.arange(-h - 1, h + 1)
+            for side in (-h - 1, h):
+                for cells in (np.meshgrid([side], np.arange(4), ring, indexing="ij"), np.meshgrid(ring, np.arange(4), [side], indexing="ij")):
+                    w.set(0, np.stack(cells, -1).reshape(-1, 3))
+        return w.occ[0]
 
     # ------------------------------------------------------------------ reset
     def reset(self, mask, dist=None, lat=None, yaw_noise=180.0):
@@ -115,6 +147,8 @@ class DuelSim:
         cx, cz = np.cos(ang) * d / 2, np.sin(ang) * d / 2
         for a in (self.pos, self.mot, self.h_pos, self.q_vel):
             a[m] = 0.0
+        if self.world is not None:
+            self.world.occ[m] = self.template
         self.pos[m, 0, 0], self.pos[m, 0, 2] = cx, cz
         self.pos[m, 1, 0], self.pos[m, 1, 2] = -cx, -cz
         self.h_pos[m] = self.pos[m][:, :, None, :]
@@ -259,7 +293,7 @@ class DuelSim:
         mag = np.maximum(np.sqrt(mag, dtype=F), F(1.0))
         k = acc / mag
         s_, f_ = ms * k, mf * k
-        sy, cy = mh_sin(self.yaw * DEG), mh_cos(self.yaw * DEG)
+        sy, cy = mh_sin(rad(self.yaw)), mh_cos(rad(self.yaw))
         self.mot[..., 0] += np.where(go, s_ * cy - f_ * sy, 0)
         self.mot[..., 2] += np.where(go, f_ * cy + s_ * sy, 0)
         self._move(sneak)
@@ -281,7 +315,7 @@ class DuelSim:
             self._server()
         self.t += 1
         # --- termination
-        fell = self.pos[..., 1] < -1.0
+        fell = self.pos[..., 1] < r.void_y
         dead = self.health <= 0
         if r.hits_to_win > 0:
             dead = dead | (self.hits[:, ::-1] >= r.hits_to_win)
@@ -293,7 +327,29 @@ class DuelSim:
         self.done |= end
         return new
 
+    def _move_voxel(self, sneak):
+        n, p, m = self.n, self.pos.reshape(-1, 3), self.mot.reshape(-1, 3)
+        lo, hi = self.bb_lo.reshape(-1, 3), self.bb_hi.reshape(-1, 3)
+        # The box is the game's source of truth; rebuild it where something set pos directly.
+        moved = (((lo[:, 0] + hi[:, 0]) / 2.0 != p[:, 0]) | (lo[:, 1] != p[:, 1]) | ((lo[:, 2] + hi[:, 2]) / 2.0 != p[:, 2]))
+        if moved.any():
+            lo[moved], hi[moved] = box_at(p[moved])
+        env = np.repeat(self._ar, 2)
+        lo, hi, want, mv = self.world.move(env, lo, hi, m, self.on_ground.reshape(-1), sneak.reshape(-1))
+        self.bb_lo, self.bb_hi = lo.reshape(n, 2, 3), hi.reshape(n, 2, 3)
+        self.pos[..., 0] = (self.bb_lo[..., 0] + self.bb_hi[..., 0]) / 2.0
+        self.pos[..., 1] = self.bb_lo[..., 1]
+        self.pos[..., 2] = (self.bb_lo[..., 2] + self.bb_hi[..., 2]) / 2.0
+        hit = want != mv
+        self.collided_h = (hit[:, 0] | hit[:, 2]).reshape(n, 2)
+        self.on_ground = (hit[:, 1] & (want[:, 1] < 0)).reshape(n, 2)
+        dy = mv[:, 1].reshape(n, 2)
+        self.fall = np.where(self.on_ground, F(0), np.where(dy < 0, self.fall - dy.astype(F), self.fall)).astype(F)
+        m[hit] = 0.0
+
     def _move(self, sneak):
+        if self.world is not None:
+            return self._move_voxel(sneak)
         r = self.r
         lim = r.platform_half + 0.3
         p, m = self.pos, self.mot
@@ -365,7 +421,7 @@ class DuelSim:
                     vel[:, 2] = -dz / dist * F(r.kb_h)
                     vel[:, 1] = np.minimum(self.shadow_vy[Fh, vv] / 2.0 + F(r.kb_v), F(r.kb_v_cap))
                     sp = spr[Fh]
-                    ya = self.h_yaw[Fh, av, pi[Fh]] * DEG
+                    ya = rad(self.h_yaw[Fh, av, pi[Fh]])
                     vel[:, 0] += np.where(sp, -mh_sin(ya) * F(r.kb_sprint_h), 0)
                     vel[:, 2] += np.where(sp, mh_cos(ya) * F(r.kb_sprint_h), 0)
                     vel[:, 1] += np.where(sp, r.kb_sprint_v, 0)

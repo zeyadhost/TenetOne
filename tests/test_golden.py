@@ -24,8 +24,11 @@ def _load():
     scen, cur = {}, None
     for line in (G / "scenarios.txt").read_text().splitlines():
         p = line.split()
-        if p[0] in ("MOVE", "ATK"):
-            cur = scen[p[1]] = dict(kind=p[0], head=p[2:], ticks=[])
+        if p[0] in ("MOVE", "ATK", "BMOVE"):
+            cur = scen[p[1]] = dict(kind=p[0], head=p[2:], ticks=[], blocks=[], left=int(p[3]) if p[0] == "BMOVE" else 0)
+        elif cur["left"]:
+            cur["blocks"].append([int(x) for x in p])
+            cur["left"] -= 1
         else:
             cur["ticks"].append([float(x) for x in p])
     return traces, scen
@@ -33,6 +36,7 @@ def _load():
 
 TRACES, SCEN = _load()
 MOVES = [k for k, v in SCEN.items() if v["kind"] == "MOVE"]
+BMOVES = [k for k, v in SCEN.items() if v["kind"] == "BMOVE"]
 ATKS = [k for k, v in SCEN.items() if v["kind"] == "ATK"]
 
 
@@ -44,10 +48,36 @@ def _num(x):
     return np.array([[x, 0.0]])
 
 
+# The harness builds block scenarios 30 blocks above the superflat floor; stop before reaching it.
+FALL_LIMIT = -25.0
+PARK = (10, 0, 10)   # the unused second player stands on its own block
+
+
+@pytest.mark.parametrize("name", BMOVES)
+def test_block_collision_matches_real_game(name):
+    sc = SCEN[name]
+    sim = DuelSim(1, Rules(voxel=True, void_y=-1e9, max_ticks=10**6))
+    sim.reset(np.ones(1, bool), dist=4.0, lat=0)
+    sim.world.occ[:] = False
+    sim.world.set(0, np.array(sc["blocks"] + [[PARK[0], -1, PARK[2]]]))
+    sim.pos[0, 0] = [float(x) for x in sc["head"][2:5]]
+    sim.pos[0, 1] = (PARK[0] + 0.5, 0.0, PARK[2] + 0.5)
+    sim.yaw[:] = 0.0
+    want = np.array(TRACES[name]["trace"])
+    for i, (fw, st, jump, key, yaw, sneak) in enumerate(sc["ticks"]):
+        sim.yaw[0, 0] = np.float32(yaw)
+        if want[i][1] < FALL_LIMIT:
+            break
+        sim.step(_num(fw), _num(st), _bool(jump), _bool(key), _bool(sneak), _bool(0), _bool(0), _num(0), _num(0))
+        got = np.concatenate([sim.pos[0, 0], sim.mot[0, 0], [sim.on_ground[0, 0]]])
+        assert np.abs(got - want[i]).max() < POS_TOL, f"tick {i}: {got} != {want[i]}"
+
+
+@pytest.mark.parametrize("voxel", [False, True])
 @pytest.mark.parametrize("name", MOVES)
-def test_movement_matches_real_game(name):
-    sim = DuelSim(1, Rules(platform_half=1000.0))
-    sim.reset(np.ones(1, bool), dist=200.0, lat=0)
+def test_movement_matches_real_game(name, voxel):
+    sim = DuelSim(1, Rules(platform_half=1000.0)) if not voxel else DuelSim(1, Rules(platform_half=18.0, voxel=True))
+    sim.reset(np.ones(1, bool), dist=4.0 if voxel else 200.0, lat=0)
     sim.pos[0, 0] = 0.0
     sim.yaw[:] = 0.0
     want = np.array(TRACES[name]["trace"])

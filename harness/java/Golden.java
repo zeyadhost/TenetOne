@@ -22,7 +22,9 @@ public class Golden {
     // Default superflat (bedrock, 2 dirt, grass): top solid block at y=3, air above.
     static final int FLOOR = 3;
     static List<int[]> vel = new ArrayList<>();
-    static double ox, oz;
+    static double ox, oz, oy = FLOOR + 1;
+    // Block scenarios are built in the air so nothing but their own blocks can be touched.
+    static final int BLOCK_BASE = FLOOR + 1 + 30;
 
     static int f(Object o, String n) throws Exception { Field x = o.getClass().getDeclaredField(n); x.setAccessible(true); return x.getInt(o); }
 
@@ -37,12 +39,12 @@ public class Golden {
     }
 
     static void place(EntityPlayerMP p, double x, double y, double z, float yaw) {
-        p.setPositionAndRotation(ox + x, FLOOR + 1 + y, oz + z, yaw, 0f);
+        p.setPositionAndRotation(ox + x, oy + y, oz + z, yaw, 0f);
         p.motionX = p.motionZ = 0; p.motionY = 0; p.onGround = y == 0; p.fallDistance = 0;
     }
 
     static String st(EntityPlayer p) {
-        return String.format(Locale.ROOT, "[%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%d]", p.posX - ox, p.posY - FLOOR - 1, p.posZ - oz, p.motionX, p.motionY, p.motionZ, p.onGround ? 1 : 0);
+        return String.format(Locale.ROOT, "[%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%d]", p.posX - ox, p.posY - oy, p.posZ - oz, p.motionX, p.motionY, p.motionZ, p.onGround ? 1 : 0);
     }
 
     static void run(MinecraftServer s, BufferedReader in, PrintWriter out) throws Exception {
@@ -75,6 +77,42 @@ public class Golden {
                     sb.append(i > 0 ? "," : "").append(st(a));
                 }
                 out.println(sb.append("]}"));
+            } else if (h[0].equals("BMOVE")) {
+                // BMOVE name ticks blocks startX startY startZ; block lines "x y z"; tick lines "fwd strafe jump sprint yaw sneak"
+                int n = Integer.parseInt(h[2]), nb = Integer.parseInt(h[3]);
+                double pox = ox, poz = oz;
+                ox = sp.getX(); oz = sp.getZ(); oy = BLOCK_BASE;
+                List<BlockPos> blocks = new ArrayList<>();
+                for (int i = 0; i < nb; i++) {
+                    String[] t = in.readLine().trim().split(" ");
+                    BlockPos bp = new BlockPos(sp.getX() + Integer.parseInt(t[0]), BLOCK_BASE + Integer.parseInt(t[1]), sp.getZ() + Integer.parseInt(t[2]));
+                    w.setBlockState(bp, Blocks.stone.getDefaultState());
+                    blocks.add(bp);
+                }
+                place(a, Double.parseDouble(h[4]), Double.parseDouble(h[5]), Double.parseDouble(h[6]), 0); a.setSprinting(false); a.setJumping(false); a.setSneaking(false);
+                for (int i = 0; i < 12; i++) { a.moveForward = a.moveStrafing = 0; a.onLivingUpdate(); }
+                StringBuilder sb = new StringBuilder("{\"name\":\"" + h[1] + "\",\"trace\":[");
+                boolean spr = false;
+                for (int i = 0; i < n; i++) {
+                    String[] t = in.readLine().trim().split(" ");
+                    boolean sneak = t[5].equals("1");
+                    // MovementInputFromOptions scales both axes while sneaking.
+                    float fw = Float.parseFloat(t[0]), st = Float.parseFloat(t[1]);
+                    if (sneak) { fw = (float)((double)fw * 0.3D); st = (float)((double)st * 0.3D); }
+                    // EntityPlayerSP.onLivingUpdate: sprint needs forward >= 0.8 and ends on a horizontal collision.
+                    spr = fw >= 0.8f && !a.isCollidedHorizontally && (t[3].equals("1") || spr);
+                    a.rotationYaw = Float.parseFloat(t[4]);
+                    a.setSneaking(sneak);
+                    a.setSprinting(spr);
+                    a.moveForward = fw; a.moveStrafing = st;
+                    a.setJumping(t[2].equals("1"));
+                    a.onLivingUpdate();
+                    sb.append(i > 0 ? "," : "").append(st(a));
+                }
+                out.println(sb.append("]}"));
+                for (BlockPos bp : blocks) w.setBlockToAir(bp);
+                a.setSneaking(false);
+                ox = pox; oz = poz; oy = FLOOR + 1;
             } else if (h[0].equals("ATK")) {
                 // ATK name dx dz yaw sprint crit armor block gap vair
                 double dx = Double.parseDouble(h[2]), dz = Double.parseDouble(h[3]);

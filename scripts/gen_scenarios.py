@@ -34,3 +34,44 @@ atk("block", 0, 2, 180, 0, 0, 0, 1, 10, 0)
 atk("block_armor_sprint", 2, 1, 110, 1, 0, 20, 1, 10, 0)
 for k in (3, 6, 10):
     atk(f"victim_air{k}", 0, 2, 180, 1, 0, 0, 0, 10, k)
+
+
+# Block worlds: BMOVE name ticks blocks startX startY startZ, block lines, then
+# "fwd strafe jump sprint yaw sneak" per tick. Feet height 0 is the top of block y=-1.
+def bmove(name, blocks, start, ticks):
+    blocks = sorted(set(blocks))
+    print("BMOVE", name, len(ticks), len(blocks), *start)
+    for b in blocks:
+        print(*b)
+    for t in ticks:
+        print(*t)
+strip = [(0, -1, z) for z in range(0, 6)]
+slab = [(x, -1, z) for x in range(-3, 4) for z in range(-3, 4)]
+bmove("b_walk_off", strip, (0.5, 0, 0.5), [(1, 0, 0, 0, 0, 0)] * 60)
+bmove("b_sprintjump_off", strip, (0.5, 0, 0.5), [(1, 0, 1, 1, 0, 0)] * 60)
+bmove("b_sneak_edge", strip, (0.5, 0, 0.5), [(1, 0, 0, 0, 0, 1)] * 120)
+bmove("b_sneak_edge_diag", strip, (0.5, 0, 0.5), [(1, 0, 0, 0, -33.3, 1)] * 60 + [(1, 1, 0, 0, 21.7, 1)] * 80)
+bmove("b_sneak_back_bridge", strip, (0.5, 0, 0.5), [(-1, 0, 0, 0, 180, 1)] * 110 + [(-1, 1, 0, 0, 135, 1)] * 40)
+bmove("b_unsneak_at_edge", strip, (0.5, 0, 4.5), [(1, 0, 0, 0, 0, 1)] * 40 + [(1, 0, 0, 0, 0, 0)] * 30)
+bmove("b_wall", slab + [(x, y, 3) for x in range(-3, 4) for y in (0, 1)], (0.5, 0, 0.5), [(1, 0, 0, 1, -30, 0)] * 40 + [(1, 0, 1, 1, 40, 0)] * 30)
+bmove("b_step_block", slab + [(0, 0, 2)], (0.5, 0, 0.5), [(1, 0, 0, 1, 0, 0)] * 15 + [(1, 0, 1, 1, 0, 0)] * 30)
+bmove("b_stairs", slab + [(x, 0, 1) for x in range(-3, 4)] + [(x, y, 2) for x in range(-3, 4) for y in (0, 1)]
+      + [(x, y, 3) for x in range(-3, 4) for y in (0, 1, 2)], (0.5, 0, -1.5), [(1, 0, 1, 1, 0, 0)] * 70)
+bmove("b_ceiling", slab + [(x, 2, z) for x in range(-3, 4) for z in range(0, 4)], (0.5, 0, -2.5), [(1, 0, 1, 1, 0, 0)] * 50)
+bmove("b_gap_jump", strip[:3] + [(0, -1, 6), (0, -1, 7), (0, -1, 8)], (0.5, 0, 0.5), [(1, 0, 0, 1, 0, 0)] * 6 + [(1, 0, 1, 1, 0, 0)] * 40)
+for i in range(10):
+    blocks = []
+    for x in range(-5, 6):
+        for z in range(-5, 6):
+            h = rng.choice([-9, 0, 0, 0, 0, 1, 1, 2]) if (x, z) != (0, 0) else 0
+            blocks += [(x, y - 1, z) for y in range(h + 1)] if h >= 0 else []
+            if rng.random() < 0.06:
+                blocks.append((x, max(h, 0) + 2, z))
+    seq, yaw = [], rng.uniform(-180, 180)
+    while len(seq) < 120:
+        k = (rng.choice([-1, 0, 1, 1, 1]), rng.choice([-1, 0, 0, 1]), int(rng.random() < 0.35), int(rng.random() < 0.7))
+        sneak = int(rng.random() < 0.3)
+        for _ in range(rng.randint(1, 10)):
+            yaw += rng.uniform(-25, 25)
+            seq.append(k + (round(yaw, 3), sneak))
+    bmove(f"b_rand{i}", blocks, (0.5, 0, 0.5), seq[:120])
