@@ -37,6 +37,7 @@ class BridgeCfg:
     fall: float = -1.0
     extend: float = 0.1           # per cell the bridge front advances toward the goal
     progress: float = 0.02        # per block walked toward the goal (potential based)
+    tick: float = 0.0             # per tick; negative makes standing still until the time limit cost something
     # Fractions of episodes that start somewhere other than the platform centre. These only
     # change where practice starts; evaluation uses plain starts.
     edge_start: float = 0.0       # at the lip of the start platform, back to the goal, looking down
@@ -211,7 +212,7 @@ class BridgeEnv:
                slot=two(act[:, 9].astype(np.int8)))
         put = s.ev["place"][:, 0]
         self.placed += put
-        rew = np.zeros(n)
+        rew = np.full(n, c.tick)
         e = np.flatnonzero(put)
         if len(e):
             new = self._front(e)
