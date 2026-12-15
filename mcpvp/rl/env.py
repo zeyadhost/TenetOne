@@ -18,7 +18,10 @@ YAW_BINS = np.array([-45, -20, -10, -5, -2, -0.5, 0, 0.5, 2, 5, 10, 20, 45], np.
 PITCH_BINS = np.array([-20, -8, -3, -1, 0, 1, 3, 8, 20], np.float32)
 # forward, strafe, jump, sprint, sneak, attack, use, yaw, pitch
 ACTION_DIMS = (3, 3, 2, 2, 2, 2, 2, len(YAW_BINS), len(PITCH_BINS))
-OBS_DIM = 40
+OBS_DIM = 44
+
+KEY_AXES = [0, 1, 2, 3, 6]          # forward, strafe, jump, sprint, use
+KEY_REST = [1, 1, 0, 0, 0]          # their values with no key held
 
 POS_SCALE = 1.0 / 8.0
 VEL_SCALE = 3.0
@@ -33,14 +36,36 @@ class RewardCfg:
     aim: float = 0.002         # per tick, scaled by how centred the opponent is
 
 
+@dataclass
+class HumanCfg:
+    """Limits of a human hand and eye, applied between the policy's choices and the game.
+
+    The policy still chooses every key and mouse movement; this layer only makes the choices
+    pass through a hand (inertia, noise, finite click rate) and an eye (reaction delay), and
+    prices restless input so that twitching is never free.
+    """
+    mouse_lag: float = 0.5       # share of the gap to the wanted turn rate closed each tick
+    mouse_noise: float = 0.05    # std of the turn-rate error, as a fraction of the turn rate
+    click_gap: tuple = (1, 2)    # idle ticks after a click, drawn per click: 6.7 to 10 clicks/s
+    reaction: int = 3            # extra ticks before the opponent's motion is perceived (150 ms)
+    jerk_cost: float = 1.0e-4    # per degree/tick of change in turn rate
+    key_cost: float = 2.0e-3     # per movement, jump, sprint or use key changing state
+    sneak_cost: float = 1.0e-2   # per sneak press or release
+
+
 def wrap(a):
     return (a + 180.0) % 360.0 - 180.0
 
 
 class DuelEnv:
     def __init__(self, n: int, rules: Rules, reward: RewardCfg | None = None, seed: int = 0,
-                 start_dist=None, yaw_noise: float = 180.0, max_latency: int = 2):
-        self.n, self.rules, self.rw = n, rules, reward or RewardCfg()
+                 start_dist=None, yaw_noise: float = 180.0, max_latency: int = 2, human: HumanCfg | None = None):
+        self.n, self.rules, self.rw, self.hm = n, rules, reward or RewardCfg(), human or HumanCfg()
+        self.turn = np.zeros((n, 2, 2))                   # current yaw and pitch rate, degrees/tick
+        self.click_wait = np.zeros((n, 2), np.int32)
+        self.keys = np.zeros((n, 2, len(KEY_AXES)), np.int64)
+        self.sneaking = np.zeros((n, 2), bool)
+        self.motor_cost = np.zeros((n, 2))
         self.sim = DuelSim(n, rules, seed)
         self.rng = np.random.default_rng(seed + 1)
         self.start_dist, self.yaw_noise, self.max_latency = start_dist, yaw_noise, max_latency
@@ -61,11 +86,34 @@ class DuelEnv:
         self.sim.reset(mask, dist=d, lat=lat, yaw_noise=self.yaw_noise)
         self.hurt[mask] = 0
         self.opp_hurt[mask] = 0
+        self.turn[mask] = 0.0
+        self.click_wait[mask] = 0
+        self.keys[mask] = KEY_REST
+        self.sneaking[mask] = False
+
+    def motor(self, a):
+        """Pass chosen actions (..., 9) through the hand model; returns DuelSim.step inputs."""
+        h = self.hm
+        want = np.stack([YAW_BINS[a[..., 7]], PITCH_BINS[a[..., 8]]], -1).astype(np.float64)
+        new = self.turn + h.mouse_lag * (want - self.turn)
+        jerk = np.abs(new - self.turn).sum(-1)
+        self.turn = new
+        out = new * (1.0 + h.mouse_noise * self.rng.standard_normal(new.shape))
+        click = (a[..., 5] == 1) & (self.click_wait == 0)
+        self.click_wait = np.where(click, self.rng.integers(h.click_gap[0], h.click_gap[1] + 1, click.shape),
+                                   np.maximum(self.click_wait - 1, 0))
+        keys = a[..., KEY_AXES]
+        sneak = a[..., 4] == 1
+        self.motor_cost = (h.jerk_cost * jerk + h.key_cost * (keys != self.keys).sum(-1)
+                           + h.sneak_cost * (sneak != self.sneaking))
+        self.keys, self.sneaking = keys.copy(), sneak
+        return (a[..., 0] - 1, a[..., 1] - 1, a[..., 2] == 1, a[..., 3] == 1, sneak, click, a[..., 6] == 1,
+                out[..., 0].astype(np.float32), out[..., 1].astype(np.float32))
 
     def _seen(self, back=0):
         s = self.sim
         d = s.lat + s.lat[:, ::-1] + self.rules.entity_view_delay
-        idx = ((s.t[:, None] - 1 - d - back) % HIST)[:, :, None]
+        idx = ((s.t[:, None] - 1 - d - back - self.hm.reaction) % HIST)[:, :, None]
         take = lambda a: np.take_along_axis(a[:, ::-1], idx, 2)[:, :, 0]
         pos = np.take_along_axis(s.h_pos[:, ::-1], idx[..., None], 2)[:, :, 0]
         return pos, take(s.h_yaw), take(s.h_ground), take(s.h_block)
@@ -113,6 +161,8 @@ class DuelEnv:
             (half - np.abs(s.pos[..., 0])) * POS_SCALE, (half - np.abs(s.pos[..., 2])) * POS_SCALE,
             np.broadcast_to((s.t / r.max_ticks)[:, None], (self.n, 2)),
             np.full((self.n, 2), 1.0 if r.walls else 0.0),
+            self.turn[..., 0] / YAW_BINS[-1], self.turn[..., 1] / PITCH_BINS[-1],
+            self.click_wait / max(self.hm.click_gap[1], 1), self.sneaking,
         ]
         o = np.stack([np.asarray(c, np.float32) for c in cols], -1)
         assert o.shape[-1] == OBS_DIM
@@ -123,8 +173,7 @@ class DuelEnv:
         s, rw = self.sim, self.rw
         a = act
         hp0 = s.health.copy()
-        new = s.step(a[..., 0] - 1, a[..., 1] - 1, a[..., 2] == 1, a[..., 3] == 1, a[..., 4] == 1,
-                     a[..., 5] == 1, a[..., 6] == 1, YAW_BINS[a[..., 7]], PITCH_BINS[a[..., 8]])
+        new = s.step(*self.motor(a))
         ev = s.ev
         took = np.maximum(hp0 - s.health, 0) / self.rules.max_health
         gave = took[:, ::-1]
@@ -137,7 +186,7 @@ class DuelEnv:
         self._geom()
         far = self.prev_dist > self.rules.reach
         rew = rew + rw.approach * np.where(far, np.clip(self.prev_dist - self.dist, -1, 1), 0.0)
-        rew = rew + rw.aim * np.clip(1.0 - np.abs(self.yaw_err) / 30.0, 0, 1)
+        rew = rew + rw.aim * np.clip(1.0 - np.abs(self.yaw_err) / 30.0, 0, 1) - self.motor_cost
         w = s.winner
         fin = new
         rew[fin & (w == 0), 0] += rw.win

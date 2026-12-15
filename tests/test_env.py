@@ -1,6 +1,6 @@
 import numpy as np
 
-from mcpvp.rl.env import ACTION_DIMS, BOTS, OBS_DIM, DuelEnv, bot_actions
+from mcpvp.rl.env import ACTION_DIMS, BOTS, OBS_DIM, PITCH_BINS, YAW_BINS, DuelEnv, HumanCfg, bot_actions
 from mcpvp.sim.duel import Rules
 
 
@@ -27,7 +27,8 @@ def test_obs_shape_and_range():
 
 def test_rewards_are_zero_sum_without_shaping():
     from mcpvp.rl.env import RewardCfg
-    env = DuelEnv(64, Rules(walls=True), RewardCfg(approach=0.0, aim=0.0))
+    free = HumanCfg(jerk_cost=0.0, key_cost=0.0, sneak_cost=0.0)
+    env = DuelEnv(64, Rules(walls=True), RewardCfg(approach=0.0, aim=0.0), human=free)
     rng = np.random.default_rng(0)
     for _ in range(300):
         act = np.stack([bot_actions("chaser", env, i, rng) for i in (0, 1)], 1)
@@ -47,3 +48,64 @@ def test_observation_hides_undelayed_opponent():
     env.sim.pos[:, 1, 0] += 3.0   # teleport the opponent without any packet history
     env._geom()
     assert np.array_equal(before[:, 0], env.obs()[:, 0])
+
+
+def _act(n, **kw):
+    a = np.zeros((n, 2, len(ACTION_DIMS)), np.int64)
+    a[..., 0] = a[..., 1] = 1
+    a[..., 7], a[..., 8] = len(YAW_BINS) // 2, len(PITCH_BINS) // 2
+    for k, v in kw.items():
+        a[..., int(k[1:])] = v
+    return a
+
+
+def test_mouse_turn_rate_ramps_instead_of_jumping():
+    env = DuelEnv(4, Rules(walls=True), human=HumanCfg(mouse_noise=0.0))
+    flick = _act(4, a7=len(YAW_BINS) - 1)
+    rates = []
+    for _ in range(6):
+        y0 = env.sim.yaw.copy()
+        env.step(flick)
+        rates.append(float(wrap_deg(env.sim.yaw - y0)[0, 0]))
+    top = float(YAW_BINS[-1])
+    assert rates[0] == top * 0.5 and all(b > a for a, b in zip(rates, rates[1:])) and rates[-1] < top
+
+
+def wrap_deg(a):
+    return (a + 180.0) % 360.0 - 180.0
+
+
+def test_click_rate_is_capped_at_human_speed():
+    env = DuelEnv(256, Rules(walls=True))
+    clicks = 0
+    for _ in range(200):
+        clicks += int(env.motor(_act(256, a5=1))[5].sum())   # button held down on every tick
+    cps = clicks / (200 * 256 * 2) * 20.0
+    assert cps <= 20.0 / (1 + env.hm.click_gap[0]) and cps >= 20.0 / (1 + env.hm.click_gap[1]) - 0.5
+
+
+def test_sneak_spam_and_jerky_aim_cost_reward():
+    from mcpvp.rl.env import RewardCfg
+    quiet = RewardCfg(approach=0.0, aim=0.0)
+    env = DuelEnv(4, Rules(walls=True), quiet, start_dist=(12.0, 12.0))
+    assert np.abs(env.step(_act(4))[0]).max() == 0.0
+    r = env.step(_act(4, a4=1))[0]
+    assert np.allclose(r, -env.hm.sneak_cost)
+    r = env.step(_act(4, a4=1, a7=len(YAW_BINS) - 1))[0]
+    assert np.allclose(r, -env.hm.jerk_cost * float(YAW_BINS[-1]) * env.hm.mouse_lag)
+
+
+def test_reaction_delay_hides_recent_opponent_motion():
+    slow, fast = (DuelEnv(1, Rules(walls=True), max_latency=0, start_dist=(6.0, 6.0), yaw_noise=0.0,
+                          human=HumanCfg(reaction=k)) for k in (3, 0))
+    seen = {}
+    for name, env in (("slow", slow), ("fast", fast)):
+        first = env.obs()[0, 0, :4].copy()
+        a = _act(1)
+        a[0, 1, 0] = 2          # opponent walks forward
+        ticks = 0
+        while np.array_equal(env.obs()[0, 0, :4], first):
+            env.step(a)
+            ticks += 1
+        seen[name] = ticks
+    assert seen["slow"] - seen["fast"] == 3

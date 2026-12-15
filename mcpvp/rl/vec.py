@@ -10,7 +10,7 @@ from multiprocessing import shared_memory
 
 import numpy as np
 
-from mcpvp.rl.env import ACTION_DIMS, BOTS, OBS_DIM, DuelEnv, RewardCfg, bot_actions
+from mcpvp.rl.env import ACTION_DIMS, BOTS, OBS_DIM, DuelEnv, HumanCfg, RewardCfg, bot_actions
 from mcpvp.sim.duel import Rules
 
 N_ACT = len(ACTION_DIMS)
@@ -47,7 +47,7 @@ def _worker(conn, names, n_total, lo, hi, env_kw, seed):
             if cmd == "config":
                 env = DuelEnv(hi - lo, Rules(**arg["rules"]), RewardCfg(**env_kw["reward"]), seed=seed + arg["seed"],
                               start_dist=arg.get("start_dist"), yaw_noise=arg.get("yaw_noise", 180.0),
-                              max_latency=env_kw["max_latency"])
+                              max_latency=env_kw["max_latency"], human=HumanCfg(**env_kw["human"]))
                 A["obs"][sl] = env.obs()
             elif cmd == "step":
                 act = A["act"][sl].copy()
@@ -66,7 +66,7 @@ def _worker(conn, names, n_total, lo, hi, env_kw, seed):
 
 
 class VecDuelEnv:
-    def __init__(self, n, workers, reward, max_latency, seed):
+    def __init__(self, n, workers, reward, max_latency, seed, human=None):
         self.n = n
         self.shms = {k: shared_memory.SharedMemory(create=True, size=max(int(np.prod(s)) * np.dtype(d).itemsize, 1))
                      for k, (s, d) in _layout(n).items()}
@@ -80,7 +80,7 @@ class VecDuelEnv:
             a, b = ctx.Pipe()
             p = ctx.Process(target=_worker, daemon=True,
                             args=(b, names, n, int(bounds[w]), int(bounds[w + 1]),
-                                  dict(reward=reward, max_latency=max_latency), seed + 100003 * w))
+                                  dict(reward=reward, max_latency=max_latency, human=human or {}), seed + 100003 * w))
             p.start()
             self.conns.append(a)
             self.procs.append(p)

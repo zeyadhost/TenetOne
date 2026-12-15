@@ -12,7 +12,7 @@ import numpy as np
 import torch
 import yaml
 
-from mcpvp.rl.env import ACTION_DIMS, BOTS, OBS_DIM, DuelEnv, RewardCfg, bot_actions
+from mcpvp.rl.env import ACTION_DIMS, BOTS, OBS_DIM, DuelEnv, HumanCfg, RewardCfg, bot_actions
 from mcpvp.rl.model import Policy
 from mcpvp.rl.vec import VecDuelEnv
 from mcpvp.sim.duel import Rules
@@ -23,7 +23,7 @@ ELO_START, ELO_K = 1000.0, 24.0
 def make_env(cfg, stage, n, seed):
     return DuelEnv(n, Rules(**stage["rules"]), RewardCfg(**cfg["reward"]), seed=seed,
                    start_dist=stage.get("start_dist"), yaw_noise=stage.get("yaw_noise", 180.0),
-                   max_latency=cfg["max_latency"])
+                   max_latency=cfg["max_latency"], human=HumanCfg(**cfg.get("human", {})))
 
 
 def split_envs(n, mix, pool_ready):
@@ -59,7 +59,7 @@ class Trainer:
         self.dir = cfg["run_dir"]
         os.makedirs(os.path.join(self.dir, "pool"), exist_ok=True)
         self.resume()
-        self.env = VecDuelEnv(cfg["n_envs"], cfg["workers"], cfg["reward"], cfg["max_latency"], cfg["seed"])
+        self.env = VecDuelEnv(cfg["n_envs"], cfg["workers"], cfg["reward"], cfg["max_latency"], cfg["seed"], cfg.get("human"))
         self.env.configure(self.stage, 1000 * self.stage_i + self.it)
         self.opp_net = Policy(cfg["hidden"]).to(self.dev).eval()
 
@@ -140,7 +140,8 @@ class Trainer:
         B = dict(obs=np.zeros((T, n, 2, OBS_DIM), np.float32), act=np.zeros((T, n, 2, len(ACTION_DIMS)), np.int64),
                  logp=np.zeros((T, n, 2), np.float32), val=np.zeros((T + 1, n, 2), np.float32),
                  rew=np.zeros((T, n, 2), np.float32), done=np.zeros((T, n), bool))
-        st = dict(ep=0, win=0, loss=0, len=0, hits=0, crit=0, sprint_hit=0, swing=0)
+        st = dict(ep=0, win=0, loss=0, len=0, hits=0, crit=0, sprint_hit=0, swing=0, sneak=0, turn=0.0)
+        prev_act = np.zeros((n, 2, len(ACTION_DIMS)), np.int64)
         self.policy.eval()
         t0 = time.time()
 
@@ -164,6 +165,9 @@ class Trainer:
             st["win"] += int((info["winner"][d] == 0).sum())
             st["loss"] += int((info["winner"][d] == 1).sum())
             st["len"] += int(info["length"][d].sum())
+            st["sneak"] += int((act[:, 0, 4] != prev_act[:, 0, 4]).sum())
+            st["turn"] += float(np.abs(obs[:, 0, 40]).sum())
+            prev_act = act
             for key in ("hit", "crit", "sprint_hit", "swing"):
                 st[{"hit": "hits"}.get(key, key)] += int(info[key][:, 0].sum())
         B["val"][T] = learner_forward(env.obs())[2]
@@ -217,7 +221,7 @@ class Trainer:
                     reward_mean=float(B["rew"][m].mean()), episodes=st["ep"],
                     train_win=st["win"] / ep, train_loss=st["loss"] / ep, ep_len=st["len"] / ep,
                     hits_per_ep=st["hits"] / ep, accuracy=st["hits"] / max(st["swing"], 1),
-                    cps=st["swing"] / (T * n) * 20.0, crit_rate=st["crit"] / max(st["hits"], 1),
+                    cps=st["swing"] / (T * n) * 20.0, sneak_toggles_per_s=st["sneak"] / (T * n) * 20.0, crit_rate=st["crit"] / max(st["hits"], 1),
                     sprint_hit_rate=st["sprint_hit"] / max(st["hits"], 1),
                     explained_var=1.0 - float(np.var((ret - B["val"][:T])[m])) / (var_ret + 1e-8),
                     **{k_: v_ / nb for k_, v_ in agg.items()})

@@ -13,7 +13,9 @@ import numpy as np
 import torch
 
 from mcpvp.live.protocol import Connection, varint
-from mcpvp.rl.env import HURT_TICKS, PITCH_BINS, YAW_BINS, DuelEnv, RewardCfg
+from collections import deque
+
+from mcpvp.rl.env import HURT_TICKS, OBS_DIM, PITCH_BINS, YAW_BINS, DuelEnv, HumanCfg, RewardCfg
 from mcpvp.rl.model import Policy
 from mcpvp.sim.duel import Rules
 
@@ -40,6 +42,8 @@ class LiveAgent:
         ck = torch.load(checkpoint, map_location="cpu", weights_only=False)
         state = ck["model"] if "model" in ck else ck
         hidden = [state[k].shape[0] for k in state if k.startswith("actor.") and k.endswith(".weight") and state[k].ndim == 2][:-1]
+        if state["actor.0.weight"].shape[1] != OBS_DIM:
+            raise ValueError(f"{checkpoint} was trained with a different observation layout than this code")
         self.policy = Policy(hidden)
         self.policy.load_state_dict(state)
         self.policy.eval()
@@ -47,7 +51,10 @@ class LiveAgent:
         self.rules = rules or Rules(walls=True, armor_points=20, max_ticks=2400)
         self.env = _LiveEnv.__new__(_LiveEnv)
         self.env.live = dict(pos=FAR.copy(), prev=FAR.copy(), yaw=0.0, ground=True, block=False)
-        DuelEnv.__init__(self.env, 1, self.rules, RewardCfg(), seed=seed, max_latency=0)
+        # Same hand and eye limits the checkpoint trained with.
+        human = HumanCfg(**(ck.get("cfg", {}).get("human", {}) if isinstance(ck.get("cfg"), dict) else {}))
+        DuelEnv.__init__(self.env, 1, self.rules, RewardCfg(), seed=seed, max_latency=0, human=human)
+        self.seen = deque(maxlen=human.reaction + 2)   # rendered opponent states, newest last
         self.sim = self.env.sim
         self.sim.server_enabled = False
         self.sim.seen_override = np.zeros((1, 2, 3))
@@ -216,7 +223,9 @@ class LiveAgent:
                             ground=e["ground"], block=e["block"])
         else:
             env.live = dict(pos=FAR.copy(), prev=FAR.copy(), yaw=0.0, ground=True, block=False)
-        s.seen_override[0, 0] = env.live["pos"]
+        s.seen_override[0, 0] = env.live["pos"]      # the game still hit-tests what is on screen now
+        self.seen.append(env.live)
+        env.live = self.seen[max(len(self.seen) - 1 - env.hm.reaction, 0)]   # the policy perceives it late
         s.seen_override[0, 1] = s.pos[0, 0]
         s.done[:] = False
         s.t[:] = np.minimum(s.t, self.rules.max_ticks - 1)
@@ -228,8 +237,7 @@ class LiveAgent:
         act[0, 0] = a
         act[0, 1] = (1, 1, 0, 0, 0, 0, 0, len(YAW_BINS) // 2, len(PITCH_BINS) // 2)
         was_sprint = bool(s.sent_sprint[0, 0])
-        s.step(act[..., 0] - 1, act[..., 1] - 1, act[..., 2] == 1, act[..., 3] == 1, act[..., 4] == 1,
-               act[..., 5] == 1, act[..., 6] == 1, YAW_BINS[act[..., 7]], PITCH_BINS[act[..., 8]])
+        s.step(*env.motor(act))
         s.pos[0, 1] = FAR
         env.hurt = np.maximum(env.hurt - 1, 0)
         env.opp_hurt = np.maximum(env.opp_hurt - 1, 0)
