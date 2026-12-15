@@ -23,6 +23,7 @@ SERVER_SHA1 = "b58b2ceb36e01bcd8dbf49c8fb66c55a9f0676cd"
 SERVER_URL = f"https://launcher.mojang.com/v1/objects/{SERVER_SHA1}/server.jar"
 AGENT = "Agent"
 JOIN_TIMEOUT = 3600        # seconds to wait for the human to connect
+INTERNAL_PORT_OFFSET = 1   # the real server listens here, above --port, when recording
 RESPAWN_SECONDS = 6.0      # time for the loser to click Respawn before the next round
 
 
@@ -52,12 +53,17 @@ def main():
     ap.add_argument("--jar", default=None, help="vanilla 1.8.9 server jar; downloaded from Mojang if absent")
     ap.add_argument("--port", type=int, default=25565)
     ap.add_argument("--rounds", type=int, default=5)
+    ap.add_argument("--recordings", default=os.path.join(here, "recordings"),
+                    help="folder for recordings of your play, used to teach the agent human style")
+    ap.add_argument("--no-record", action="store_true", help="do not record your play")
     a = ap.parse_args()
     if not os.path.exists(a.checkpoint):
         sys.exit(f"checkpoint not found: {a.checkpoint}")
     jar = os.path.abspath(a.jar or os.path.join(a.workdir, "server.jar"))
     fetch_server(jar)
-    ld.PROPS = ld.PROPS.replace(f"server-port={ld.PORT}", f"server-port={a.port}")
+    # You join on --port; with recording on, that is a relay in front of the real server.
+    server_port = a.port if a.no_record else a.port + INTERNAL_PORT_OFFSET
+    ld.PROPS = ld.PROPS.replace(f"server-port={ld.PORT}", f"server-port={server_port}")
     srv = ld.Server(jar, a.workdir)
     if not srv.wait_for(r"Done \(")[0]:
         sys.exit("server did not start; see " + os.path.join(a.workdir, "logs", "latest.log"))
@@ -67,8 +73,15 @@ def main():
         srv.cmd(c)
     ctx = mp.get_context("spawn")
     stop = ctx.Event()
-    bot = ctx.Process(target=agent_proc, args=(a.port, a.checkpoint, stop), daemon=True)
+    bot = ctx.Process(target=agent_proc, args=(server_port, a.checkpoint, stop), daemon=True)
     bot.start()
+    rec = None
+    if not a.no_record:
+        from mcpvp.live.record import Recorder
+        rec = Recorder(a.port, server_port, a.recordings,
+                       meta=dict(arena=[0.0, float(y), 0.0], half=h, kit="diamond armor, diamond sword",
+                                 opponent=AGENT, checkpoint=os.path.basename(a.checkpoint)))
+    note = (lambda *k, **kw: rec.mark(*k, **kw)) if rec else (lambda *k, **kw: None)
     try:
         m, cur = srv.wait_for(rf"{AGENT} joined the game")
         if not m:
@@ -100,10 +113,12 @@ def main():
             srv.cmd(f"tp {human} -3.0 {y} 0.0 -90 0")
             srv.cmd(f"tp {AGENT} 3.0 {y} 0.0 90 0")
             srv.cmd(f"say round {rnd + 1} of {a.rounds}: fight")
+            note("round_start", round=rnd + 1)
             with srv.cv:
                 cur = len(srv.lines)
             names = f"({human}|{AGENT})"
             m, cur = srv.wait_for(rf"{names} was slain by {names}|{human} left the game", cur, ld.ROUND_SECONDS)
+            note("round_end", round=rnd + 1, winner=m.group(2) if m and m.group(2) else None)
             if m and m.group(2):
                 score[m.group(2)] += 1
             elif m:
@@ -113,10 +128,14 @@ def main():
             srv.cmd(f"say {human} {score[human]} - {score[AGENT]} {AGENT}. respawn if you died")
             time.sleep(RESPAWN_SECONDS)
         print("final", score, "| moved wrongly:", srv.count("moved wrongly"), flush=True)
+        if rec and rec.path:
+            print("your play was recorded to", rec.path, flush=True)
     finally:
         stop.set()
         bot.join(timeout=10)
         srv.stop()
+        if rec:
+            rec.close()
 
 
 if __name__ == "__main__":

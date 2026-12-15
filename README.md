@@ -64,6 +64,11 @@ Quickest way to fight it yourself (starts the server, builds the arena, kits bot
 ```
 python scripts/play.py --checkpoint runs/duel/best.pt
 ```
+`play.py` also records your side of the fight to `recordings/` (one `.jsonl` per session): the
+movement, look, click and sprint/sneak packets your client sent and the opponent updates it
+received. It is a plain relay in front of the server, so no client mod is involved and nothing
+leaves your machine. These files are the training data for human style. `--no-record` turns it off.
+
 
 then join `localhost` from a 1.8.9 client. To use a server you run yourself instead:
 
