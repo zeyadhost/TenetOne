@@ -80,8 +80,8 @@ def burst_lengths(times, max_gap_ticks=4):
     return np.array(lens, dtype=float)
 
 
-def post_hit_forward_curve(samples, hit_times, first=-5, last=12):
-    """Mean/median forward speed in m/s around opponent-hurt events, by tick offset."""
+def post_hit_motion_curve(samples, hit_times, first=-5, last=12):
+    """Forward/right speed in m/s around opponent-hurt events, by tick offset."""
     if len(samples) < 2 or not hit_times:
         return []
     a = np.asarray(samples, float)
@@ -90,7 +90,7 @@ def post_hit_forward_curve(samples, hit_times, first=-5, last=12):
     yaw = np.unwrap(np.radians(a[:, 4]))
     out = []
     for off in range(first, last + 1):
-        vals = []
+        fwd_vals, right_vals = [], []
         for h in hit_times:
             t0, t1 = h + off / 20.0, h + (off + 1) / 20.0
             if t0 < a[0, 0] or t1 > a[-1, 0]:
@@ -98,12 +98,23 @@ def post_hit_forward_curve(samples, hit_times, first=-5, last=12):
             x0 = np.array([np.interp(t0, a[:, 0], a[:, k]) for k in (1, 3)])
             x1 = np.array([np.interp(t1, a[:, 0], a[:, k]) for k in (1, 3)])
             y0 = np.interp(t0, a[:, 0], yaw)
-            fwd = np.array([-math.sin(y0), math.cos(y0)])
-            vals.append(float(np.dot(x1 - x0, fwd) * 20.0))
-        if vals:
-            out.append({"offset_ticks": off, "mean": float(np.mean(vals)),
-                        "median": float(np.median(vals)), "count": len(vals)})
+            d = (x1 - x0) * 20.0
+            sy, cy = math.sin(y0), math.cos(y0)
+            fwd_vals.append(float(-sy * d[0] + cy * d[1]))
+            right_vals.append(float(-cy * d[0] - sy * d[1]))
+        if fwd_vals:
+            out.append({"offset_ticks": off,
+                        "mean": float(np.mean(fwd_vals)),
+                        "median": float(np.median(fwd_vals)),
+                        "right_mean": float(np.mean(right_vals)),
+                        "right_median": float(np.median(right_vals)),
+                        "abs_right_mean": float(np.mean(np.abs(right_vals))),
+                        "count": len(fwd_vals)})
     return out
+
+
+def post_hit_forward_curve(samples, hit_times, first=-5, last=12):
+    return post_hit_motion_curve(samples, hit_times, first, last)
 
 
 def scan(path):
@@ -288,7 +299,7 @@ def scan(path):
         "opponent_velocity_events": len(opp_velocity),
         "own_velocity_events": len(own_velocity),
         "marks": len(marks),
-        "post_hit_forward_speed": post_hit_forward_curve(own_samples, opp_hurt),
+        "post_hit_forward_speed": post_hit_motion_curve(own_samples, opp_hurt),
     }
     return out
 
