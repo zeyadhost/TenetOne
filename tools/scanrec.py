@@ -146,6 +146,28 @@ def first_after(times, at, limit_ticks=20):
     return min(later) if later else None
 
 
+def combo_stats(hit_times, taken_times):
+    """Landed-hit runs, where being hurt ends the current run."""
+    events = [(x, 1) for x in hit_times] + [(x, 0) for x in taken_times]
+    events.sort()
+    runs, cur = [], 0
+    for _, hit in events:
+        if hit:
+            cur += 1
+        elif cur:
+            runs.append(cur)
+            cur = 0
+    if cur:
+        runs.append(cur)
+    hits = sum(runs)
+    return {"runs": len(runs),
+            "len_mean": float(np.mean(runs)) if runs else 0.0,
+            "len_median": float(np.median(runs)) if runs else 0.0,
+            "len_p90": float(np.percentile(runs, 90)) if runs else 0.0,
+            "long_hit_share": float(sum(x for x in runs if x >= 3) / hits) if hits else 0.0,
+            "hits": hits}
+
+
 def retaliation_summary(own_samples, opp_samples, hurt_times, swings, attack_uses=None):
     """Packet-visible response after the recorder owner is hurt."""
     if not hurt_times:
@@ -361,6 +383,7 @@ def scan(path):
     swing_dists = np.array([x["dist"] for x in click_snapshots if x["dist"] is not None], float)
     times = [r.get("t", 0.0) for r in rows[1:] if isinstance(r, dict) and "t" in r]
     duration = max(times) - min(times) if len(times) > 1 else 0.0
+    clean_opp_hurt = [h for h in opp_hurt if not any(abs(h - x) <= 0.25 for x in own_hurt)]
     out = {
         "file": str(path),
         "name": head.get("name"),
@@ -395,7 +418,16 @@ def scan(path):
         "own_velocity_events": len(own_velocity),
         "marks": len(marks),
         "post_hit_forward_speed": post_hit_motion_curve(own_samples, opp_hurt),
+        "post_clean_hit_forward_speed": post_hit_motion_curve(own_samples, clean_opp_hurt),
+        "clean_hit_events": len(clean_opp_hurt),
+        "post_taken_forward_speed": post_hit_motion_curve(own_samples, own_hurt),
         "retaliation": retaliation_summary(own_samples, entity_samples.get(choose_opp(), []), own_hurt, swings, attack_uses),
+        "combo_given": combo_stats(opp_hurt, own_hurt),
+        "combo_taken": combo_stats(own_hurt, opp_hurt),
+        "hurt_given_interval_median_ticks": float(np.median(np.diff(opp_hurt) * 20.0)) if len(opp_hurt) > 1 else 0.0,
+        "hurt_given_interval_p90_ticks": float(np.percentile(np.diff(opp_hurt) * 20.0, 90)) if len(opp_hurt) > 1 else 0.0,
+        "hurt_taken_interval_median_ticks": float(np.median(np.diff(own_hurt) * 20.0)) if len(own_hurt) > 1 else 0.0,
+        "hurt_taken_interval_p90_ticks": float(np.percentile(np.diff(own_hurt) * 20.0, 90)) if len(own_hurt) > 1 else 0.0,
     }
     return out
 
