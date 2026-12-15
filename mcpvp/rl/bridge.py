@@ -25,7 +25,7 @@ PATCH_LAYERS = (FLOOR_Y, FLOOR_Y + 1)
 PARK = (-18, FLOOR_Y, -18)        # cell holding up the unused second player
 VOID_Y = -4.0
 AXES = np.array([[0, 1], [0, -1], [2, 1], [2, -1]])   # (axis, sign) of the four bridge directions
-MOTOR_OBS = 4                     # the hand's current turn rate (yaw, pitch) and held movement keys
+MOTOR_OBS = 5                     # the hand's current turn rate (yaw, pitch) and held movement keys
 OBS_DIM = 37 + len(PATCH_LAYERS) * (2 * PATCH + 1) ** 2 + MOTOR_OBS
 
 
@@ -51,6 +51,7 @@ class BridgeCfg:
     jerk_cost: float = 0.0        # per degree/tick of change in turn rate
     key_cost: float = 0.0         # per movement, jump, sprint or sneak key changing state
     slot_cost: float = 0.0        # per hotbar switch: nobody swaps items several times a second
+    use_gap: tuple = (0, 0)       # idle ticks after a right click, drawn per click; (1, 2) is 6.7 to 10 clicks/s
 
 
 class BridgeEnv:
@@ -69,6 +70,7 @@ class BridgeEnv:
         self.sneak = np.zeros(n, bool)
         self.turn = np.zeros((n, 2))              # turn rate the hand is at, degrees per tick
         self.keys = np.zeros((n, 5), np.int64)    # forward, strafe (-1..1), jump, sprint, sneak as held
+        self.use_wait = np.zeros(n, np.int64)     # ticks until the finger can right click again
         self.motor_cost = np.zeros(n)
         self.prev_d = np.zeros(n)
         self.placed = np.zeros(n, np.int64)
@@ -133,6 +135,7 @@ class BridgeEnv:
         s.yaw[m, 0], s.pitch[m, 0] = yaw, pitch
         self.sneak[m] = False
         self.turn[m] = 0.0
+        self.use_wait[m] = 0
         self.keys[m] = 0
         self.placed[m] = 0
         self.prev_d[m] = self._goal_dist()[m]
@@ -208,7 +211,8 @@ class BridgeEnv:
             cells[..., 1] = layer
             cells[..., 2] = feet[:, None, 2] + off[None, :, 1]
             patches.append(s.world.solid(self.ar, cells))
-        hand = np.stack([self.turn[:, 0] / 45.0, self.turn[:, 1] / 20.0, self.keys[:, 0], self.keys[:, 1]], -1)
+        hand = np.stack([self.turn[:, 0] / 45.0, self.turn[:, 1] / 20.0, self.keys[:, 0], self.keys[:, 1],
+                         self.use_wait / max(self.cfg.use_gap[1], 1)], -1)
         o = np.concatenate([flat, side, acell, gdir] + patches + [hand], -1).astype(np.float32)
         assert o.shape[-1] == OBS_DIM
         return o
@@ -229,8 +233,11 @@ class BridgeEnv:
                            + c.slot_cost * (act[:, 9] != self.sim.held[:, 0]))
         self.keys = keys
         self.sneak = keys[:, 4] == 1
+        use = (act[:, 6] == 1) & (self.use_wait == 0)
+        self.use_wait = np.where(use, rng.integers(c.use_gap[0], c.use_gap[1] + 1, use.shape),
+                                 np.maximum(self.use_wait - 1, 0))
         return (keys[:, 0], keys[:, 1], keys[:, 2] == 1, keys[:, 3] == 1, self.sneak, act[:, 5] == 1,
-                act[:, 6] == 1, out[:, 0].astype(np.float32), out[:, 1].astype(np.float32))
+                use, out[:, 0].astype(np.float32), out[:, 1].astype(np.float32))
 
     def step(self, act):
         """act: int array (n, 10). Returns reward (n,), done (n,), info."""

@@ -9,7 +9,7 @@ hidden: [256, 256]
 ppo: {lr: 3.0e-4, gamma: 0.995, lam: 0.95, clip: 0.2, epochs: 3, minibatch: 16384,
       ent_coef: 0.005, vf_coef: 0.5, max_grad_norm: 0.5, amp: true}   # FP16; T4 has no BF16
 env: {blocks: 32, max_ticks: 1200, success: 1.0, fall: -1.0, extend: 0.1, progress: 0.02, tick: -0.0005,
-      mouse_lag: 0.5, mouse_noise: 0.05, key_jitter: 0.25, jerk_cost: 1.0e-4, key_cost: 2.0e-3, slot_cost: 2.0e-2}
+      mouse_lag: 0.5, mouse_noise: 0.05, key_jitter: 0.25, jerk_cost: 1.0e-4, key_cost: 2.0e-3, slot_cost: 2.0e-2, use_gap: [1, 2]}
 eval: {every: 25, n_envs: 256, seed: 700001, gaps: [2, 4, 6, 8, 12, 15]}
 checkpoint: {every: 20, keep: 3}
 # Gap lengths widen as the greedy policy clears plain-start evaluation at the named gap.
