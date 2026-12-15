@@ -95,6 +95,7 @@ def scan(path):
     pos_samples = defaultdict(int)
     own_hurt, opp_hurt, opp_velocity, own_velocity = [], [], [], []
     marks = []
+    player_names = {}
     close_time = 0.0
     last_t = None
     errors = 0
@@ -107,10 +108,12 @@ def scan(path):
         return float(np.linalg.norm(a - b))
 
     def choose_opp():
-        if attacked:
-            return attacked.most_common(1)[0][0]
-        if len(ents) == 1:
-            return next(iter(ents))
+        for eid, _ in attacked.most_common():
+            if eid in ents and ents[eid].get("kind") == "player":
+                return eid
+        players = [eid for eid, e in ents.items() if e.get("kind") == "player"]
+        if len(players) == 1:
+            return players[0]
         return None
 
     for row in rows[1:] if rows and rows[0].get("v") == 1 else rows:
@@ -167,9 +170,9 @@ def scan(path):
                         own["yaw"], own["pitch"] = yaw, pitch
                 elif pid == 0x0C:
                     eid = r.varint()
-                    r.take("16s")  # protocol-47 spawn-player UUID is binary, not text
+                    uuid = r.take("16s")  # protocol-47 spawn-player UUID is binary, not text
                     x, y, z = r.take(">iii")
-                    ents[eid] = {"pos": np.array([x / 32.0, y / 32.0, z / 32.0]), "kind": "player"}
+                    ents[eid] = {"pos": np.array([x / 32.0, y / 32.0, z / 32.0]), "kind": "player", "uuid": uuid}
                     pos_samples[eid] += 1
                 elif pid in (0x0E, 0x0F):
                     eid = r.varint()
@@ -181,6 +184,13 @@ def scan(path):
                     count = r.varint()
                     for _ in range(count):
                         ents.pop(r.varint(), None)
+                elif pid == 0x38:
+                    action, count = r.varint(), r.varint()
+                    for _ in range(count):
+                        uuid = r.take("16s")
+                        if action == 0:
+                            player_names[uuid] = r.string()
+                            # gamemode, ping, optional display name follow; they are not needed here.
                 elif pid in (0x15, 0x17):
                     eid = r.varint()
                     if eid in ents:
@@ -226,6 +236,7 @@ def scan(path):
         "packets": sum(1 for r in rows if "id" in r),
         "parse_errors": errors,
         "opponent_entity": opp,
+        "opponent_name": player_names.get(ents.get(opp, {}).get("uuid")) if opp is not None else None,
         "entity_count_seen": len(pos_samples),
         "swings": len(swings),
         "attack_use_packets": len(attack_uses),

@@ -28,6 +28,7 @@ def test_scanrec_summarizes_positions_clicks_and_hurt(tmp_path):
     rows = [{"v": 1, "name": "Human", "source": "client-java-agent"}]
     rows.append(ev(0.0, "s", 0x01, struct.pack(">i", 1) + b"\x00\x00"))
     rows.append(ev(0.1, "s", 0x0C, vi(2) + bytes(16) + struct.pack(">iii", 0, 128, 64) + bytes(8)))
+    rows.append(ev(0.1, "s", 0x38, vi(0) + vi(1) + bytes(16) + vi(8) + b"Opponent" + vi(0) + vi(0) + b"\x00"))
     rows.append(ev(0.2, "c", 0x04, struct.pack(">ddd?", 0.0, 4.0, 0.0, True)))
     rows.append(ev(0.5, "c", 0x0A, b""))
     rows.append(ev(0.6, "c", 0x0A, b""))
@@ -37,6 +38,7 @@ def test_scanrec_summarizes_positions_clicks_and_hurt(tmp_path):
     out = scan(path)
     assert out["parse_errors"] == 0
     assert out["opponent_entity"] == 2
+    assert out["opponent_name"] == "Opponent"
     assert out["swings"] == 2 and out["close_swings"] == 2
     assert out["opponent_hurt_events"] == 1
     assert out["click_abs_yaw_error_median"] < 1.0

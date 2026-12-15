@@ -4,11 +4,12 @@ set DEST=%USERPROFILE%\TenetOneRecorder
 set OUT=%USERPROFILE%\TenetOneRecordings
 if not exist "%DEST%" mkdir "%DEST%"
 if not exist "%OUT%" mkdir "%OUT%"
-copy /Y "%~dp0tenetone-recorder-agent.jar" "%DEST%\tenetone-recorder-agent.jar" >nul
+if /I not "%~dp0" == "%DEST%\" copy /Y "%~dp0tenetone-recorder-agent.jar" "%DEST%\tenetone-recorder-agent.jar" >nul
 echo TenetOne recorder installed.
 echo.
 echo In Minecraft Launcher:
 echo   Installations -^> edit your 1.8.9 profile -^> More Options -^> JVM Arguments
+echo   Lunar: use Custom JVM Arguments, not Java Path/badlion-java-path
 echo.
 echo Add this argument without deleting -Xmx:
 echo   -javaagent:%DEST%\tenetone-recorder-agent.jar

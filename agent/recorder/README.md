@@ -24,13 +24,17 @@ Copy `tenetone-recorder-agent.jar` somewhere stable, for example:
 C:\TenetOneRecorder\tenetone-recorder-agent.jar
 ```
 
-In the Minecraft Launcher, edit the 1.8.9 installation → **More Options** → **JVM Arguments**, and add:
+In the vanilla Minecraft Launcher, edit the 1.8.9 installation → **More Options** → **JVM Arguments**, and add:
 
 ```text
 -javaagent:C:\TenetOneRecorder\tenetone-recorder-agent.jar
 ```
 
 Keep the existing `-Xmx...` argument; add this one without removing it.
+
+For Lunar Client, this belongs in the launch/profile **Custom JVM Arguments** field, not in **Java Path**/the
+`badlion-java-path` setting. The launch log must show the `-javaagent:` line as a custom JVM argument; if it says
+`Custom JVM Arguments: N/A`, the recorder is not loaded.
 
 ## Use
 
