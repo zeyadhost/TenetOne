@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""Summarize a JSONL Minecraft 1.8.9 packet recording.
+
+Works with both the local relay recorder and the client Java-agent recorder. It scans only
+packet-visible state: own movement/look/clicks, entity positions, velocity and hurt status.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import struct
+from collections import Counter, defaultdict
+from pathlib import Path
+
+import numpy as np
+
+
+def wrap(a):
+    return (a + 180.0) % 360.0 - 180.0
+
+
+class Reader:
+    def __init__(self, b):
+        self.b, self.i = b, 0
+
+    def take(self, fmt):
+        if fmt[0] not in "@=<>!":
+            fmt = ">" + fmt
+        n = struct.calcsize(fmt)
+        out = struct.unpack_from(fmt, self.b, self.i)
+        self.i += n
+        return out if len(out) != 1 else out[0]
+
+    def varint(self):
+        out = shift = 0
+        while self.i < len(self.b):
+            x = self.b[self.i]
+            self.i += 1
+            out |= (x & 0x7F) << shift
+            if not x & 0x80:
+                return out
+            shift += 7
+            if shift > 35:
+                break
+        raise ValueError("bad varint")
+
+    def string(self):
+        n = self.varint()
+        out = self.b[self.i:self.i + n].decode("utf-8", "replace")
+        self.i += n
+        return out
+
+
+def sb(x):
+    return x - 256 if x > 127 else x
+
+
+def yaw_byte(x):
+    return sb(x) * 360.0 / 256.0
+
+
+def active_bucket_counts(times):
+    buckets = Counter(int(t) for t in times)
+    return np.array(sorted(buckets.values()), float) if buckets else np.array([])
+
+
+def burst_lengths(times, max_gap_ticks=4):
+    if len(times) < 2:
+        return np.array([len(times)] if times else [], dtype=float)
+    iv = np.rint(np.diff(np.asarray(times)) * 20).astype(int)
+    lens, cur = [], 1
+    for gap in iv:
+        if gap <= max_gap_ticks:
+            cur += 1
+        else:
+            lens.append(cur)
+            cur = 1
+    lens.append(cur)
+    return np.array(lens, dtype=float)
+
+
+def scan(path):
+    rows = []
+    with open(path) as f:
+        for line in f:
+            rows.append(json.loads(line))
+    head = rows[0] if rows and rows[0].get("v") == 1 else {}
+
+    own = {"pos": None, "yaw": 0.0, "pitch": 0.0, "eid": None}
+    ents = {}
+    attacked = Counter()
+    swings, attack_uses, close_swings = [], [], []
+    click_snapshots = []
+    pos_samples = defaultdict(int)
+    own_hurt, opp_hurt, opp_velocity, own_velocity = [], [], [], []
+    marks = []
+    close_time = 0.0
+    last_t = None
+    errors = 0
+
+    def dist_now():
+        opp = choose_opp()
+        if own["pos"] is None or opp is None or opp not in ents:
+            return None
+        a, b = np.array(own["pos"]), ents[opp]["pos"]
+        return float(np.linalg.norm(a - b))
+
+    def choose_opp():
+        if attacked:
+            return attacked.most_common(1)[0][0]
+        if len(ents) == 1:
+            return next(iter(ents))
+        return None
+
+    for row in rows[1:] if rows and rows[0].get("v") == 1 else rows:
+        if "mark" in row:
+            marks.append((row.get("t", 0.0), row["mark"]))
+            continue
+        try:
+            t, side, pid, p = row["t"], row["d"], row["id"], bytes.fromhex(row["p"])
+        except Exception:
+            continue
+        d = dist_now()
+        if last_t is not None and d is not None and d < 3.5:
+            close_time += max(0.0, t - last_t)
+        last_t = t
+        try:
+            if side == "c":
+                if pid in (0x04, 0x06):
+                    r = Reader(p)
+                    own["pos"] = list(r.take(">ddd"))
+                    if pid == 0x06:
+                        own["yaw"], own["pitch"] = r.take(">ff")
+                elif pid == 0x05:
+                    r = Reader(p)
+                    own["yaw"], own["pitch"] = r.take(">ff")
+                elif pid == 0x0A:
+                    swings.append(t)
+                    if d is not None and d < 3.5:
+                        close_swings.append(t)
+                    opp = choose_opp()
+                    snap = {"t": t, "dist": d, "yaw_err": None, "pitch_err": None}
+                    if opp is not None and own["pos"] is not None and opp in ents:
+                        rel = ents[opp]["pos"] - np.array(own["pos"])
+                        want_yaw = math.degrees(math.atan2(-rel[0], rel[2]))
+                        snap["yaw_err"] = wrap(want_yaw - own["yaw"])
+                        hd = max(math.hypot(rel[0], rel[2]), 1e-6)
+                        want_pitch = -math.degrees(math.atan2(rel[1] + 1.0 - 1.62, hd))
+                        snap["pitch_err"] = want_pitch - own["pitch"]
+                    click_snapshots.append(snap)
+                elif pid == 0x02:
+                    r = Reader(p)
+                    target, typ = r.varint(), r.varint()
+                    if typ == 1:
+                        attacked[target] += 1
+                        attack_uses.append(t)
+            else:
+                r = Reader(p)
+                if pid == 0x01 and len(p) >= 4:
+                    own["eid"] = struct.unpack_from(">i", p)[0]
+                elif pid == 0x08 and len(p) >= 36:
+                    # Server correction of the client player; useful after teleports/respawns.
+                    x, y, z, yaw, pitch = struct.unpack_from(">dddff", p)
+                    if own["pos"] is None:
+                        own["pos"] = [x, y, z]
+                        own["yaw"], own["pitch"] = yaw, pitch
+                elif pid == 0x0C:
+                    eid = r.varint()
+                    r.take("16s")  # protocol-47 spawn-player UUID is binary, not text
+                    x, y, z = r.take(">iii")
+                    ents[eid] = {"pos": np.array([x / 32.0, y / 32.0, z / 32.0]), "kind": "player"}
+                    pos_samples[eid] += 1
+                elif pid in (0x0E, 0x0F):
+                    eid = r.varint()
+                    r.take("B")  # object/mob type
+                    x, y, z = r.take(">iii")
+                    ents[eid] = {"pos": np.array([x / 32.0, y / 32.0, z / 32.0]), "kind": "entity"}
+                    pos_samples[eid] += 1
+                elif pid == 0x13:
+                    count = r.varint()
+                    for _ in range(count):
+                        ents.pop(r.varint(), None)
+                elif pid in (0x15, 0x17):
+                    eid = r.varint()
+                    if eid in ents:
+                        delta = np.array([sb(r.take("b")), sb(r.take("b")), sb(r.take("b"))]) / 32.0
+                        ents[eid]["pos"] = ents[eid]["pos"] + delta
+                        pos_samples[eid] += 1
+                elif pid == 0x18:
+                    eid = r.varint()
+                    if eid in ents:
+                        x, y, z = r.take(">iii")
+                        ents[eid]["pos"] = np.array([x / 32.0, y / 32.0, z / 32.0])
+                        pos_samples[eid] += 1
+                elif pid == 0x12:
+                    eid = r.varint()
+                    if eid == own["eid"]:
+                        own_velocity.append(t)
+                    elif eid == choose_opp():
+                        opp_velocity.append(t)
+                elif pid == 0x1A:
+                    eid, status = r.take("ib")
+                    if status == 2:
+                        if eid == own["eid"]:
+                            own_hurt.append(t)
+                        elif eid == choose_opp():
+                            opp_hurt.append(t)
+        except Exception:
+            errors += 1
+
+    opp = choose_opp()
+    close_iv_ticks = np.rint(np.diff(np.asarray(close_swings)) * 20) if len(close_swings) > 1 else np.array([])
+    bursts = burst_lengths(close_swings)
+    active = active_bucket_counts(swings)
+    yaw_errs = np.array([abs(x["yaw_err"]) for x in click_snapshots if x["yaw_err"] is not None], float)
+    swing_dists = np.array([x["dist"] for x in click_snapshots if x["dist"] is not None], float)
+    times = [r.get("t", 0.0) for r in rows[1:] if isinstance(r, dict) and "t" in r]
+    duration = max(times) - min(times) if len(times) > 1 else 0.0
+    out = {
+        "file": str(path),
+        "name": head.get("name"),
+        "server": head.get("server"),
+        "source": head.get("source", "relay"),
+        "duration_s": duration,
+        "packets": sum(1 for r in rows if "id" in r),
+        "parse_errors": errors,
+        "opponent_entity": opp,
+        "entity_count_seen": len(pos_samples),
+        "swings": len(swings),
+        "attack_use_packets": len(attack_uses),
+        "close_time_s": close_time,
+        "close_swings": len(close_swings),
+        "close_clicks_per_s": len(close_swings) / max(close_time, 1e-9),
+        "active_second_clicks_median": float(np.median(active)) if len(active) else 0.0,
+        "active_second_clicks_p90": float(np.percentile(active, 90)) if len(active) else 0.0,
+        "close_interval_median_ticks": float(np.median(close_iv_ticks)) if len(close_iv_ticks) else 0.0,
+        "close_interval_p10_ticks": float(np.percentile(close_iv_ticks, 10)) if len(close_iv_ticks) else 0.0,
+        "burst_len_median": float(np.median(bursts)) if len(bursts) else 0.0,
+        "burst_len_mean": float(np.mean(bursts)) if len(bursts) else 0.0,
+        "burst_len_p90": float(np.percentile(bursts, 90)) if len(bursts) else 0.0,
+        "single_click_burst_share": float(np.mean(bursts == 1)) if len(bursts) else 0.0,
+        "swing_dist_median": float(np.median(swing_dists)) if len(swing_dists) else 0.0,
+        "swing_dist_p90": float(np.percentile(swing_dists, 90)) if len(swing_dists) else 0.0,
+        "click_abs_yaw_error_median": float(np.median(yaw_errs)) if len(yaw_errs) else 0.0,
+        "click_abs_yaw_error_p90": float(np.percentile(yaw_errs, 90)) if len(yaw_errs) else 0.0,
+        "opponent_hurt_events": len(opp_hurt),
+        "own_hurt_events": len(own_hurt),
+        "opponent_velocity_events": len(opp_velocity),
+        "own_velocity_events": len(own_velocity),
+        "marks": len(marks),
+    }
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("recording", type=Path)
+    ap.add_argument("--out", type=Path, help="write the summary JSON here")
+    args = ap.parse_args()
+    out = scan(args.recording)
+    text = json.dumps(out, indent=2, sort_keys=True)
+    print(text)
+    if args.out:
+        args.out.write_text(text + "\n")
+
+
+if __name__ == "__main__":
+    main()

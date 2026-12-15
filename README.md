@@ -341,6 +341,7 @@ training logs because `runs/` is git-ignored.
 | [`agent/recorder/`](agent/recorder/) | Java-agent real-server packet recorder for Minecraft 1.8.9 clients |
 | [`mcpvp/il/replay.py`](mcpvp/il/replay.py) | Reconstructs per-tick actions from recorded human packets |
 | [`scripts/`](scripts/) | Training evaluation, live duels, live bridging, play-against-it entrypoint |
+| [`tools/scanrec.py`](tools/scanrec.py) | Summarizes real-server/relay packet recordings: clicks, bursts, aim, hits and entity motion |
 | [`harness/java/Golden.java`](harness/java/Golden.java) | Real-server-class golden trace harness |
 | [`tests/`](tests/) | Simulator, packet, replay and golden-trace tests |
 | [`tools/`](tools/) | Measurement and documentation utilities |

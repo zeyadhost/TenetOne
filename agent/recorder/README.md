@@ -40,6 +40,16 @@ Keep the existing `-Xmx...` argument; add this one without removing it.
 4. Use **pause/record** to gate a fight, and **mark** to insert a manual event marker.
 5. Files land in `%USERPROFILE%\TenetOneRecordings`.
 
+Scan a finished recording from the repository root with:
+
+```bash
+.venv/bin/python tools/scanrec.py path/to/recording.jsonl --out summary.json
+```
+
+The scan reports close-range click rate, click intervals and burst lengths, active-second click counts,
+approximate aim error at clicks, hurt/velocity events, entity counts and parse errors. It is packet analysis,
+not a full terrain-aware replay conversion.
+
 The window can be closed; recording continues until Minecraft exits. If the game is already running when the
 agent was not loaded, it will not attach — this version is launch-time injection, not a double-click process
 attach.
