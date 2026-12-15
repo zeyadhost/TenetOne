@@ -48,6 +48,9 @@ class RewardCfg:
     # hurt immunity and small timing errors. Air misses are not paid for here: they already
     # cost the 10-tick Minecraft miss delay.
     swing: float = 0.0
+    # Per swing whose client-side raycast missed the entity (usually negative). The miss
+    # delay is the real cost; this shaping just makes the cost visible faster in training.
+    air: float = 0.0
     hitmove: float = 0.0        # per tick, scaled by closeness to the measured post-hit forward-recovery curve
     chain: float = 0.0          # per landed hit, scaled down as the gap since the previous hit grows
     # Deprecated no-op kept so checkpoints whose stored configs predate hitmove still load.
@@ -325,6 +328,8 @@ class DuelEnv:
         far = self.prev_dist > s.reach
         if rw.swing:
             rew = rew + rw.swing * ev["c_hit"]
+        if rw.air:
+            rew = rew + rw.air * (ev["swing"] & ~ev["c_hit"])
         if rw.hitmove:
             yr = np.radians(yaw0.astype(np.float64))
             disp = (s.pos - pos0) * 20.0

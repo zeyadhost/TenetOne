@@ -211,6 +211,30 @@ def test_swing_reward_pays_only_client_side_entity_connections():
     assert miss_rew == 0.0 and hit_rew == 0.1
 
 
+def test_air_reward_charges_only_raycast_misses():
+    import types
+    from mcpvp.rl.env import RewardCfg
+    free = HumanCfg(mouse_lag=1.0, mouse_noise=0.0, click_gap=(0, 0), click_persist=0.0,
+                    key_jitter=0.0, reaction=0, jerk_cost=0.0, key_cost=0.0,
+                    sneak_cost=0.0, block_cost=0.0, gaze_cost=0.0)
+    rw = RewardCfg(win=0.0, damage=0.0, approach=0.0, aim=0.0, hit=0.0, combo=0.0,
+                   swing=0.0, air=-0.2)
+    env = DuelEnv(1, Rules(open=True, damage_enabled=False, max_ticks=100), rw,
+                  start_dist=(8.0, 8.0), yaw_noise=0.0, max_latency=0, human=free)
+    hit = np.zeros((1, 2), bool)
+
+    def raycast(self, sneak):
+        return hit.copy(), np.zeros((1, 2), bool)
+
+    env.sim._raycast = types.MethodType(raycast, env.sim)
+    act = _act(1, a5=1)
+    hit[:, 0] = False
+    miss_rew = env.step(act)[0][0, 0]
+    hit[:, 0] = True
+    hit_rew = env.step(act)[0][0, 0]
+    assert miss_rew == -0.2 and hit_rew == 0.0
+
+
 def test_comboer_uses_persistent_wtaps_and_strafes():
     assert "comboer" in BOTS
     env = DuelEnv(16, Rules(open=True, damage_enabled=False, hits_to_win=99), seed=11)
