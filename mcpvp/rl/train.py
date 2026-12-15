@@ -62,6 +62,8 @@ class Trainer:
         self.dir = cfg["run_dir"]
         os.makedirs(os.path.join(self.dir, "pool"), exist_ok=True)
         self.resume()
+        if cfg.get("stage"):   # train one named stage, wherever the checkpoint had got to
+            self.stage_i = [st["name"] for st in cfg["stages"]].index(cfg["stage"])
         print(f"model size={cfg['hidden']} parameters={self.policy.n_params():,}", flush=True)
         self.env = VecDuelEnv(cfg["n_envs"], cfg["workers"], cfg["reward"], cfg["max_latency"], cfg["seed"], cfg.get("human"), cfg.get("edge"))
         self.env.configure(self.stage, 1000 * self.stage_i + self.it)

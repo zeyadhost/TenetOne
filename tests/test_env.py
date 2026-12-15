@@ -141,3 +141,37 @@ def test_old_checkpoint_widens_without_changing_its_output():
     new.load_state_dict(state)
     x = torch.randn(8, OBS_DIM)
     assert widened and torch.allclose(old.actor(x[:, :-3]), new.actor(x), atol=1e-6)
+
+
+def test_open_ground_has_no_edge_and_reads_as_arena_centre():
+    """Boxing floor: a player far from the origin stays supported and sees no walls nearby."""
+    from mcpvp.rl.env import ACTION_DIMS, DuelEnv
+    from mcpvp.sim.duel import Rules
+    env = DuelEnv(4, Rules(open=True, damage_enabled=False, hits_to_win=3), seed=5)
+    env.sim.pos[:, :, 0] += 500.0
+    env._geom()
+    act = np.zeros((4, 2, len(ACTION_DIMS)), np.int64)
+    act[..., 0], act[..., 1], act[..., 3] = 2, 1, 1
+    act[..., 7], act[..., 8] = 4, 4
+    for _ in range(40):
+        env.step(act)
+    assert (env.sim.pos[..., 1] >= 0).all() and (np.abs(env.sim.pos[..., 0]) > 400).all()
+    o = env.obs()
+    assert np.allclose(o[..., 32:34], 0.0) and (o[..., 39] == 1.0).all()
+
+
+def test_boxing_round_ends_at_hit_target_without_damage():
+    from mcpvp.rl.env import ACTION_DIMS, DuelEnv, bot_actions
+    from mcpvp.sim.duel import Rules
+    env = DuelEnv(64, Rules(open=True, damage_enabled=False, hits_to_win=3, max_ticks=2400), seed=6)
+    rng, seen = np.random.default_rng(0), np.zeros(64, bool)
+    for _ in range(1500):
+        act = np.zeros((64, 2, len(ACTION_DIMS)), np.int64)
+        act[:, 0], act[:, 1] = bot_actions("chaser", env, 0, rng), bot_actions("idle", env, 1, rng)
+        health = env.sim.health.copy()
+        _, done, info = env.step(act)
+        assert (health == 20.0).all()
+        fresh = done & ~seen
+        assert (info["hits"][fresh, 0] == 3).all() and (info["winner"][fresh] == 0).all()
+        seen |= done
+    assert seen.mean() > 0.9

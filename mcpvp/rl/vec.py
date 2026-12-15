@@ -95,8 +95,16 @@ class VecDuelEnv:
             c.recv()
 
     def configure(self, stage, seed):
-        self._all(("config", dict(rules=stage["rules"], start_dist=stage.get("start_dist"),
-                                  yaw_noise=stage.get("yaw_noise", 180.0), seed=seed)))
+        """`stage["mix"]`, if present, lists {share, rules} variants: each worker plays one of them,
+        so a single run trains on several rule sets (walled duel and open boxing) at once."""
+        mix = stage.get("mix") or [dict(share=1.0, rules=stage["rules"])]
+        edges = np.cumsum([v["share"] for v in mix]) / sum(v["share"] for v in mix)
+        for w, c in enumerate(self.conns):
+            v = mix[int(np.searchsorted(edges, (w + 0.5) / len(self.conns)))]
+            c.send(("config", dict(rules=v["rules"], start_dist=stage.get("start_dist"),
+                                   yaw_noise=stage.get("yaw_noise", 180.0), seed=seed)))
+        for c in self.conns:
+            c.recv()
 
     def set_kinds(self, kind):
         self.A["kind"][:] = kind

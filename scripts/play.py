@@ -24,6 +24,7 @@ SERVER_URL = f"https://launcher.mojang.com/v1/objects/{SERVER_SHA1}/server.jar"
 AGENT = "Agent"
 JOIN_TIMEOUT = 3600        # seconds to wait for the human to connect
 INTERNAL_PORT_OFFSET = 1   # the real server listens here, above --port, when recording
+BOX_BREAK_SECONDS = 3.0    # pause between boxing rounds
 RESPAWN_SECONDS = 6.0      # time for the loser to click Respawn before the next round
 
 
@@ -38,11 +39,15 @@ def fetch_server(path):
         sys.exit(f"{path} is not the vanilla 1.8.9 server jar; delete it and run again")
 
 
-def agent_proc(port, ckpt, stop):
+def agent_proc(port, ckpt, stop, hits=None):
     import torch
     torch.set_num_threads(1)
     from mcpvp.live.agent import LiveAgent
-    LiveAgent("127.0.0.1", port, AGENT, ckpt, arena=(0.0, ld.FLOOR_Y, 0.0)).run(stop=stop.is_set)
+    ag = LiveAgent("127.0.0.1", port, AGENT, ckpt, arena=(0.0, ld.FLOOR_Y, 0.0),
+                   rules=ld.boxing_rules() if hits is not None else None)
+    if hits is not None:
+        ld.count_hits(ag, hits)
+    ag.run(stop=stop.is_set)
 
 
 def main():
@@ -53,6 +58,9 @@ def main():
     ap.add_argument("--jar", default=None, help="vanilla 1.8.9 server jar; downloaded from Mojang if absent")
     ap.add_argument("--port", type=int, default=25565)
     ap.add_argument("--rounds", type=int, default=5)
+    ap.add_argument("--mode", choices=("boxing", "duel"), default="boxing",
+                    help="boxing: open flat ground, no damage, first to --hits hits; duel: armor, walled arena, to the death")
+    ap.add_argument("--hits", type=int, default=ld.BOX_HITS, help="hits that win a boxing round")
     ap.add_argument("--recordings", default=os.path.join(here, "recordings"),
                     help="folder for recordings of your play, used to teach the agent human style")
     ap.add_argument("--no-record", action="store_true", help="do not record your play")
@@ -73,13 +81,16 @@ def main():
         srv.cmd(c)
     ctx = mp.get_context("spawn")
     stop = ctx.Event()
-    bot = ctx.Process(target=agent_proc, args=(server_port, a.checkpoint, stop), daemon=True)
+    boxing = a.mode == "boxing"
+    hits = ctx.Array("i", 2) if boxing else None   # read off the server by the agent: (it landed, it took)
+    bot = ctx.Process(target=agent_proc, args=(server_port, a.checkpoint, stop, hits), daemon=True)
     bot.start()
     rec = None
     if not a.no_record:
         from mcpvp.live.record import Recorder
         rec = Recorder(a.port, server_port, a.recordings,
-                       meta=dict(arena=[0.0, float(y), 0.0], half=h, kit="diamond armor, diamond sword",
+                       meta=dict(arena=[0.0, float(y), 0.0], half=h, mode=a.mode,
+                                 kit="diamond sword, no damage" if boxing else "diamond armor, diamond sword",
                                  opponent=AGENT, checkpoint=os.path.basename(a.checkpoint)))
     note = (lambda *k, **kw: rec.mark(*k, **kw)) if rec else (lambda *k, **kw: None)
     try:
@@ -97,12 +108,31 @@ def main():
         print(f"{human} joined", flush=True)
         srv.cmd(f"tp {human} -3 {y} 0")
         time.sleep(1.5)   # chunks around the arena must be loaded before /fill
-        srv.cmd(f"fill {-h - 1} {y - 1} {-h - 1} {h} {y - 1} {h} minecraft:stone")
-        srv.cmd(f"fill {-h} {y} {-h} {h - 1} {y + 3} {h - 1} minecraft:air")
-        for x0, z0, x1, z1 in ((-h - 1, -h - 1, -h - 1, h), (h, -h - 1, h, h), (-h - 1, -h - 1, h, -h - 1), (-h - 1, h, h, h)):
-            srv.cmd(f"fill {x0} {y} {z0} {x1} {y + 3} {z1} minecraft:glass")
         score = {human: 0, AGENT: 0}
-        for rnd in range(a.rounds):
+        if boxing:
+            ld.box_setup(srv)
+        else:
+            srv.cmd(f"fill {-h - 1} {y - 1} {-h - 1} {h} {y - 1} {h} minecraft:stone")
+            srv.cmd(f"fill {-h} {y} {-h} {h - 1} {y + 3} {h - 1} minecraft:air")
+            for x0, z0, x1, z1 in ((-h - 1, -h - 1, -h - 1, h), (h, -h - 1, h, h), (-h - 1, -h - 1, h, -h - 1), (-h - 1, h, h, h)):
+                srv.cmd(f"fill {x0} {y} {z0} {x1} {y + 3} {z1} minecraft:glass")
+        for rnd in range(a.rounds if boxing else 0):
+            ld.box_kit(srv, (human, AGENT))
+            srv.cmd(f"tp {human} -3.0 {y} 0.0 -90 0")
+            srv.cmd(f"tp {AGENT} 3.0 {y} 0.0 90 0")
+            srv.cmd(f"say round {rnd + 1} of {a.rounds}: first to {a.hits} hits")
+            note("round_start", round=rnd + 1)
+            winner, tally = ld.box_round(srv, hits, (human, AGENT), a.hits, gone=rf"{human} left the game")
+            note("round_end", round=rnd + 1, winner=winner, hits=tally)
+            if winner is None and tally[human] < a.hits and srv.count(rf"{human} left the game"):
+                print(f"{human} left", flush=True)
+                break
+            if winner:
+                score[winner] += 1
+            print(f"round {rnd + 1}: {winner or 'draw (time)'}  hits {tally}   score {score}", flush=True)
+            srv.cmd(f"say {human} {score[human]} - {score[AGENT]} {AGENT}")
+            time.sleep(BOX_BREAK_SECONDS)
+        for rnd in range(0 if boxing else a.rounds):
             for n in (human, AGENT):
                 srv.cmd(f"gamemode 0 {n}")
                 for item in ld.ARMOR:

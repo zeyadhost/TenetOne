@@ -36,18 +36,100 @@ network-compression-threshold=256
 # Netty 4.0 native epoll in the 1.8.9 server resets connections on current JDKs.
 use-native-transport=false
 """
+BOX_HITS = 100      # boxing: first to this many hits takes the round
+BOX_ROUND_SECONDS = 900
+BOX_KIT = ("slot.hotbar.0 diamond_sword",)
+# Resistance V takes all damage out of a hit and leaves its knockback and hurt time alone.
+BOX_EFFECTS = ("minecraft:resistance 1000000 4 true", "minecraft:saturation 1000000 255 true")
+SIDEBAR = "hits"
+TRACE_ENV = "MCPVP_TRACE"   # set to 1 to log every agent tick to the temp folder
 ARMOR = ("slot.armor.head diamond_helmet", "slot.armor.chest diamond_chestplate",
          "slot.armor.legs diamond_leggings", "slot.armor.feet diamond_boots", "slot.hotbar.0 diamond_sword")
 
 
-def agent_proc(name, ckpt, seed, stop, out):
+def boxing_rules():
+    from mcpvp.sim.duel import Rules
+    return Rules(open=True, damage_enabled=False, max_ticks=2400)
+
+
+def count_hits(agent, hits):
+    """Make `agent` add to `hits` (shared ints: landed, taken) as the server shows each hit."""
+    def on_hit(side):
+        with hits.get_lock():
+            hits[side] += 1
+    agent.on_hit = on_hit
+
+
+def agent_proc(name, ckpt, seed, stop, out, boxing=False, hits=None):
     import torch
     torch.set_num_threads(1)
     from mcpvp.live.agent import LiveAgent
     trace = open(os.path.join(tempfile.gettempdir(), f"mcpvp-{name}.log"), "w")
     ag = LiveAgent("127.0.0.1", PORT, name, ckpt, arena=(0.0, FLOOR_Y, 0.0), seed=seed,
+                   rules=boxing_rules() if boxing else None,
                    log=lambda *a: print(*a, file=trace, flush=True))
+    if hits is not None:
+        count_hits(ag, hits)
+    if os.environ.get(TRACE_ENV):
+        # One line per tick: what the agent saw and what its hand did, for comparing with a human.
+        def tick_trace(inp):
+            e, st = ag.env, ag.stats
+            print("tick", st["ticks"], "since_tp", int(ag.sim.t[0]), "dist", round(float(e.dist[0, 0]), 2),
+                  "yaw_err", round(float(e.yaw_err[0, 0]), 1), "pitch_err", round(float(e.pitch_err[0, 0]), 1),
+                  "turn", round(float(inp[7][0, 0]), 2), round(float(inp[8][0, 0]), 2), "fwd", int(inp[0][0, 0]),
+                  "strafe", int(inp[1][0, 0]), "jump", int(inp[2][0, 0]), "sprint", int(inp[3][0, 0]),
+                  "click", int(inp[5][0, 0]), "opp_hurt", st["opp_hurt"], "own_hurt", st["own_hurt"],
+                  file=trace, flush=True)
+        ag.on_inputs = tick_trace
     out.put((name, ag.run(stop=stop.is_set)))
+
+
+def box_kit(srv, names):
+    for n in names:
+        srv.cmd(f"gamemode 0 {n}")
+        srv.cmd(f"clear {n}")
+        for item in BOX_KIT:
+            srv.cmd(f"replaceitem entity {n} {item}")
+        srv.cmd(f"effect {n} clear")
+        for e in BOX_EFFECTS:
+            srv.cmd(f"effect {n} {e}")
+
+
+def box_round(srv, hits, names, target, timeout=BOX_ROUND_SECONDS, gone=None, poll=0.05):
+    """Referee one boxing round from `hits` = (hits by names[1] on names[0], hits by names[0] on names[1]).
+
+    `hits` is the count the agent `names[1]` reads off the server. Returns (winner or None, score).
+    """
+    with hits.get_lock():
+        hits[0] = hits[1] = 0
+    with srv.cv:
+        cur = len(srv.lines)
+    shown, end = None, time.time() + timeout
+    while time.time() < end:
+        score = {names[0]: hits[1], names[1]: hits[0]}
+        if score != shown:
+            for n in names:
+                if shown is None or score[n] != shown[n]:
+                    srv.cmd(f"scoreboard players set {n} {SIDEBAR} {score[n]}")
+            shown = score
+        lead = max(score, key=score.get)
+        if score[lead] >= target:
+            return lead, score
+        if gone:
+            m, cur = srv.wait_for(gone, cur, poll)
+            if m:
+                return None, score
+        else:
+            time.sleep(poll)
+    return None, shown
+
+
+def box_setup(srv):
+    # A world left over from duel mode still has its glass walls.
+    h, y = HALF, FLOOR_Y
+    srv.cmd(f"fill {-h - 1} {y} {-h - 1} {h} {y + 3} {h} minecraft:air")
+    srv.cmd(f"scoreboard objectives add {SIDEBAR} dummy Hits")
+    srv.cmd(f"scoreboard objectives setdisplay sidebar {SIDEBAR}")
 
 
 class Server:
@@ -103,6 +185,7 @@ def main():
     ap.add_argument("--jar", default=os.path.expanduser("~/data/mc189/server.jar"))
     ap.add_argument("--workdir", default=os.path.expanduser("~/data/mc189/live-server"))
     ap.add_argument("--out", default=None)
+    ap.add_argument("--boxing", type=int, default=0, metavar="HITS", help="boxing on open ground: first to HITS hits")
     a = ap.parse_args()
     srv = Server(a.jar, a.workdir)
     assert srv.wait_for(r"Done \(")[0], "server did not start"
@@ -112,7 +195,9 @@ def main():
     ctx = mp.get_context("spawn")
     stop, out = ctx.Event(), ctx.Queue()
     names = ("AgentA", "AgentB")
-    procs = [ctx.Process(target=agent_proc, args=(n, c, i, stop, out)) for i, (n, c) in enumerate(zip(names, (a.a, a.b)))]
+    # AgentB is the referee's eyes in boxing: it sees every hit either way.
+    hits = ctx.Array("i", 2) if a.boxing else None
+    procs = [ctx.Process(target=agent_proc, args=(n, c, i, stop, out, bool(a.boxing), hits if i else None)) for i, (n, c) in enumerate(zip(names, (a.a, a.b)))]
     for p in procs:
         p.start()
     cur = 0
@@ -124,12 +209,24 @@ def main():
     srv.cmd(f"tp AgentA -3 {y} 0")
     srv.cmd(f"tp AgentB 3 {y} 0")
     time.sleep(1.5)   # chunks around the arena must be loaded before /fill
-    srv.cmd(f"fill {-h - 1} {y - 1} {-h - 1} {h} {y - 1} {h} minecraft:stone")
-    srv.cmd(f"fill {-h} {y} {-h} {h - 1} {y + 3} {h - 1} minecraft:air")
-    for x0, z0, x1, z1 in ((-h - 1, -h - 1, -h - 1, h), (h, -h - 1, h, h), (-h - 1, -h - 1, h, -h - 1), (-h - 1, h, h, h)):
-        srv.cmd(f"fill {x0} {y} {z0} {x1} {y + 3} {z1} minecraft:glass")
+    if a.boxing:
+        box_setup(srv)
+    else:
+        srv.cmd(f"fill {-h - 1} {y - 1} {-h - 1} {h} {y - 1} {h} minecraft:stone")
+        srv.cmd(f"fill {-h} {y} {-h} {h - 1} {y + 3} {h - 1} minecraft:air")
+        for x0, z0, x1, z1 in ((-h - 1, -h - 1, -h - 1, h), (h, -h - 1, h, h), (-h - 1, -h - 1, h, -h - 1), (-h - 1, h, h, h)):
+            srv.cmd(f"fill {x0} {y} {z0} {x1} {y + 3} {z1} minecraft:glass")
     results = []
-    for rnd in range(a.rounds):
+    for rnd in range(a.rounds if a.boxing else 0):
+        box_kit(srv, names)
+        time.sleep(0.3)
+        srv.cmd(f"tp AgentA -3.0 {y} 0.0 -90 0")
+        srv.cmd(f"tp AgentB 3.0 {y} 0.0 90 0")
+        t0 = time.time()
+        winner, score = box_round(srv, hits, names, a.boxing)
+        results.append(dict(round=rnd, winner=winner, score=score, seconds=round(time.time() - t0, 1)))
+        print(results[-1], flush=True)
+    for rnd in range(0 if a.boxing else a.rounds):
         for n in names:
             for item in ARMOR:
                 srv.cmd(f"replaceitem entity {n} {item}")

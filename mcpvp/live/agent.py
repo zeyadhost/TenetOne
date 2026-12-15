@@ -21,6 +21,9 @@ from mcpvp.sim.duel import Rules
 
 TICK = 0.05
 FAR = np.array([0.0, 0.0, 1000.0])   # parking spot for the unused second sim slot
+SETTLE_TICKS = 4     # on top of the reaction time: ticks to find the opponent after a teleport or spawn
+JUMP_FP = 8 * 32     # an entity teleport further than this (1/32 block) is a command, not walking
+REST = (1, 1, 0, 0, 0, 0, 0, len(YAW_BINS) // 2, len(PITCH_BINS) // 2)   # no keys, no click, mouse still
 SWORD_SLOT = struct.pack(">hbhb", 276, 1, 0, 0)   # diamond sword, count 1, no NBT
 
 
@@ -43,6 +46,7 @@ class LiveAgent:
         no socket, no policy, and `n` copies of the simulator to try inputs in."""
         self.name, self.origin, self.log = name, np.array(arena, float), log or (lambda *a: None)
         self.on_inputs = None   # called with the hand's outputs each tick, for traces
+        self.on_hit = None      # called with 0 when the agent lands a hit, 1 when it takes one
         ck = {}
         if checkpoint is not None:
             ck = torch.load(checkpoint, map_location="cpu", weights_only=False)
@@ -74,6 +78,7 @@ class LiveAgent:
         self.pos_ticks = 0
         self.sent_sneak = False
         self.sent_block = False
+        self.settle = 0         # ticks left before the hands move after the scene changed
         self.stats = dict(ticks=0, teleports=0, swings=0, attacks=0, opp_hurt=0, own_hurt=0, deaths=0)
 
     # --------------------------------------------------------------- inbound
@@ -97,6 +102,13 @@ class LiveAgent:
         self.last = None
         self.spawned = True
         self.stats["teleports"] += 1
+        self._lost()
+
+    def _lost(self):
+        """The scene just changed under the player: what was seen before says nothing about now,
+        and a person takes a moment to find the opponent again before doing anything."""
+        self.seen.clear()
+        self.settle = self.env.hm.reaction + SETTLE_TICKS
 
     def _ent(self, eid):
         return self.ents.get(eid)
@@ -123,10 +135,6 @@ class LiveAgent:
             self.eid = r.take("i")
         elif pid == 0x06:
             hp = r.take("f")
-            if hp < self.health:
-                self.env.hurt[0, 0] = HURT_TICKS
-                self.env.note_hits(np.array([[False, False]]), np.array([[True, False]]))
-                self.stats["own_hurt"] += 1
             self.health = hp
             self.sim.health[0, 0] = max(hp, 0.0)
             if hp <= 0:
@@ -152,6 +160,7 @@ class LiveAgent:
             self.ents[eid] = dict(f=[fx, fy, fz], pos=p.copy(), prev=p.copy(), inc=0, yaw=yaw * 360.0 / 256.0,
                                   tyaw=yaw * 360.0 / 256.0, ground=True, block=bool((flags or 0) & 0x10))
             self.opp = eid
+            self._lost()
         elif pid == 0x12:
             eid = r.varint()
             if eid == self.eid:
@@ -178,6 +187,11 @@ class LiveAgent:
             e = self._ent(r.varint())
             if e:
                 fx, fy, fz, yaw, _p, g = r.take("iiibb?")
+                if e is self.ents.get(self.opp) and max(abs(a - b) for a, b in zip(e["f"], (fx, fy, fz))) > JUMP_FP:
+                    # Moved by command, not on foot: it does not glide there on screen.
+                    e["pos"] = np.array([fx, fy, fz]) / 32.0
+                    e["prev"] = e["pos"].copy()
+                    self._lost()
                 e["f"] = [fx, fy, fz]
                 self._target(e, yaw, g)
         elif pid == 0x1A:
@@ -186,6 +200,15 @@ class LiveAgent:
                 self.env.opp_hurt[0, 0] = HURT_TICKS
                 self.env.note_hits(np.array([[True, False]]), np.array([[False, False]]))
                 self.stats["opp_hurt"] += 1
+                if self.on_hit:
+                    self.on_hit(0)
+            elif status == 2 and eid == self.eid:
+                # The hurt animation, not a health drop: boxing hits do no damage.
+                self.env.hurt[0, 0] = HURT_TICKS
+                self.env.note_hits(np.array([[False, False]]), np.array([[True, False]]))
+                self.stats["own_hurt"] += 1
+                if self.on_hit:
+                    self.on_hit(1)
         elif pid == 0x1C:
             e = self._ent(r.varint())
             flags = self._meta_flags(r)
@@ -248,8 +271,11 @@ class LiveAgent:
         with torch.no_grad():
             a = self.policy.act(torch.from_numpy(env.obs()[0, :1]))[0][0].numpy()
         act = np.zeros((1, 2, 9), np.int64)
+        if e is None or self.settle > 0:
+            a = REST   # nobody to fight, or still finding them: hands off
+        self.settle = max(self.settle - 1, 0)
         act[0, 0] = a
-        act[0, 1] = (1, 1, 0, 0, 0, 0, 0, len(YAW_BINS) // 2, len(PITCH_BINS) // 2)
+        act[0, 1] = REST
         was_sprint = bool(s.sent_sprint[0, 0])
         inputs = env.motor(act)
         if self.on_inputs:

@@ -6,15 +6,18 @@ win rate and combo numbers. Both sides get the same hand limits, taken from A's 
 """
 import argparse
 import json
+import os
 
 import numpy as np
 import torch
+import yaml
 
 from mcpvp.rl.env import ACTION_DIMS, BOTS, EDGE_RAW, EDGE_REACH, EdgeCfg, bot_actions
 from mcpvp.rl.model import Policy, fit_obs
 from mcpvp.rl.train import COMBO_HITS, make_env
 
 GAMES = 2048
+STAGES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "configs", "duel.yaml")
 SEED = 90210          # not used by training or its evaluation
 
 
@@ -28,12 +31,12 @@ def load(path, dev):
     return net, ck
 
 
-def match(a, b, cfg, games=GAMES, seed=SEED, dev="cuda", reach=0.0, raw=False):
+def match(a, b, cfg, games=GAMES, seed=SEED, dev="cuda", reach=0.0, raw=False, stage="league"):
     """`a`: Policy; `b`: Policy or bot name. Stats are from A's side.
 
     `reach` and `raw` give B extra reach and remove its hand and eye limits.
     """
-    stage = cfg["stages"][-1]
+    stage = next(st for st in cfg["stages"] if st["name"] == stage)
     env = make_env(cfg, stage, games, seed)
     if reach or raw:
         env.edge = EdgeCfg(reach=(reach, reach))
@@ -87,15 +90,18 @@ def main():
                     help="override hand limits for this match, e.g. human.reaction=1")
     ap.add_argument("--b-reach", type=float, default=0.0, help="extra reach for B, blocks (simulator only)")
     ap.add_argument("--b-raw", action="store_true", help="B plays without hand and eye limits")
+    ap.add_argument("--stage", default="league", help="rules to play under: a stage name from configs/duel.yaml")
     a = ap.parse_args()
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     net_a, ck = load(a.a, dev)
     cfg = ck["cfg"]
+    # Checkpoints carry the stages they trained with; newer modes come from the config file.
+    cfg["stages"] = yaml.safe_load(open(STAGES))["stages"]
     for kv in a.set:
         k, v = kv.split("=")
         cfg["human"][k.removeprefix("human.")] = json.loads(v)
     net_b = a.b if a.b in BOTS else load(a.b, dev)[0]
-    print(json.dumps(match(net_a, net_b, cfg, a.games, dev=dev, reach=a.b_reach, raw=a.b_raw)))
+    print(json.dumps(match(net_a, net_b, cfg, a.games, dev=dev, reach=a.b_reach, raw=a.b_raw, stage=a.stage)))
 
 
 if __name__ == "__main__":

@@ -51,6 +51,7 @@ class Rules:
     """Server/kit profile. Defaults are vanilla 1.8.9 with a diamond sword."""
     platform_half: float = 8.0      # half side of the square floor, blocks
     walls: bool = False             # True: solid walls at the edge (arena); False: fall off (sumo)
+    open: bool = False              # True: endless flat ground, no walls and no edge (boxing)
     attack_damage: float = 8.0      # 1 base + 7 diamond sword
     armor_points: int = 0           # 0..20 (full diamond = 20)
     max_health: float = 20.0
@@ -412,7 +413,7 @@ class DuelSim:
         # box 1e-8 inside the wall on the server, which then rejects fast moves along it.
         lim = r.platform_half + HALF_WIDTH
         p, m = self.pos, self.mot
-        sup = (np.abs(p[..., 0]) < lim) & (np.abs(p[..., 2]) < lim)
+        sup = np.ones_like(self.on_ground) if r.open else (np.abs(p[..., 0]) < lim) & (np.abs(p[..., 2]) < lim)
         ny = p[..., 1] + m[..., 1]
         land = sup & (p[..., 1] >= 0) & (ny < 0)
         ny = np.where(land, 0.0, ny)
@@ -420,7 +421,7 @@ class DuelSim:
         self.collided_h = np.zeros_like(self.on_ground)
         hold = (sneak & self.on_ground) if not r.walls else np.ones_like(self.on_ground)
         edge = (lim - 1e-3) if not r.walls else (r.platform_half - HALF_WIDTH)
-        for ax, nv in ((0, nx), (2, nz)):
+        for ax, nv in (() if r.open else ((0, nx), (2, nz))):
             c = np.clip(nv, -edge, edge)
             blk = hold & (c != nv)
             nv[...] = np.where(blk, c, nv)

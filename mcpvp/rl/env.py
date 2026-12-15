@@ -34,6 +34,7 @@ class RewardCfg:
     damage: float = 1.0        # per full health bar of damage difference
     approach: float = 0.02     # per block closed while out of reach (potential based)
     aim: float = 0.002         # per tick, scaled by how centred the opponent is
+    hit: float = 0.05          # per hit of difference when damage is off (boxing, sumo)
 
 
 @dataclass
@@ -197,6 +198,8 @@ class DuelEnv:
         of, orr = local(ov)
         ye, oy = np.radians(self.yaw_err), np.radians(wrap(self.opp_yaw - self.want_yaw))
         half = r.platform_half
+        # Open ground has no place to be: it reads as the middle of the walled arena everywhere.
+        px, pz = (np.zeros_like(s.pos[..., 0]),) * 2 if r.open else (s.pos[..., 0], s.pos[..., 2])
         cols = [
             rf * POS_SCALE, rr * POS_SCALE, self.rel[..., 1] * 0.5, self.dist * POS_SCALE,
             np.clip(self.dist - s.reach, -3, 3) / 3.0,
@@ -208,10 +211,10 @@ class DuelEnv:
             s.on_ground, s.sprint, s.using, s.click_delay / 10.0, s.jump_ticks / 10.0,
             s.fall / 3.0, s.pos[..., 1] * 0.5,
             s.health / r.max_health, self.hurt / HURT_TICKS, self.opp_hurt / HURT_TICKS,
-            s.pos[..., 0] / half, s.pos[..., 2] / half, sy, cy,
-            (half - np.abs(s.pos[..., 0])) * POS_SCALE, (half - np.abs(s.pos[..., 2])) * POS_SCALE,
+            px / half, pz / half, sy, cy,
+            (half - np.abs(px)) * POS_SCALE, (half - np.abs(pz)) * POS_SCALE,
             np.broadcast_to((s.t / r.max_ticks)[:, None], (self.n, 2)),
-            np.full((self.n, 2), 1.0 if r.walls else 0.0),
+            np.full((self.n, 2), 1.0 if r.walls or r.open else 0.0),
             self.turn[..., 0] / YAW_BINS[-1], self.turn[..., 1] / PITCH_BINS[-1],
             self.click_wait / max(self.hm.click_gap[1], 1), self.sneaking,
             # Appended last so older checkpoints load with zero weights on them.
@@ -232,8 +235,8 @@ class DuelEnv:
         gave = took[:, ::-1]
         rew = rw.damage * (gave - took)
         if not self.rules.damage_enabled:
-            h = ev["hit"].astype(np.float64) / max(self.rules.hits_to_win, 1)
-            rew = rw.damage * (h - h[:, ::-1])
+            h = ev["hit"].astype(np.float64)
+            rew = rw.hit * (h - h[:, ::-1])
         self.hurt = np.where(ev["hit"][:, ::-1], HURT_TICKS, np.maximum(self.hurt - 1, 0))
         self.opp_hurt = np.where(ev["hit"], HURT_TICKS, np.maximum(self.opp_hurt - 1, 0))
         self.note_hits(ev["hit"], ev["hit"][:, ::-1])
