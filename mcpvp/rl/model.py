@@ -1,4 +1,4 @@
-"""Actor-critic for the duel task. All weights are randomly initialised."""
+"""Actor-critic shared by the duel and bridging tasks. All weights are randomly initialised."""
 import torch
 import torch.nn as nn
 
@@ -20,15 +20,15 @@ def mlp(i, hidden, o, out_gain):
 
 
 class Policy(nn.Module):
-    def __init__(self, hidden=(512, 512, 512)):
+    def __init__(self, hidden=(512, 512, 512), obs_dim=OBS_DIM, action_dims=ACTION_DIMS):
         super().__init__()
-        self.hidden = tuple(hidden)
-        self.actor = mlp(OBS_DIM, hidden, sum(ACTION_DIMS), 0.01)
-        self.critic = mlp(OBS_DIM, hidden, 1, 1.0)
+        self.hidden, self.action_dims = tuple(hidden), tuple(action_dims)
+        self.actor = mlp(obs_dim, hidden, sum(action_dims), 0.01)
+        self.critic = mlp(obs_dim, hidden, 1, 1.0)
 
     def dists(self, obs):
         logits = self.actor(obs).float()
-        return [torch.distributions.Categorical(logits=l) for l in logits.split(ACTION_DIMS, -1)]
+        return [torch.distributions.Categorical(logits=l) for l in logits.split(self.action_dims, -1)]
 
     def value(self, obs):
         return self.critic(obs).float().squeeze(-1)
