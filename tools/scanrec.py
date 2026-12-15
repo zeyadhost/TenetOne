@@ -117,6 +117,94 @@ def post_hit_forward_curve(samples, hit_times, first=-5, last=12):
     return post_hit_motion_curve(samples, hit_times, first, last)
 
 
+def interp_series(samples, at, cols):
+    if len(samples) < 2:
+        return None
+    a = np.asarray(samples, float)
+    order = np.argsort(a[:, 0])
+    a = a[order]
+    if at < a[0, 0] or at > a[-1, 0]:
+        return None
+    return np.array([np.interp(at, a[:, 0], a[:, k]) for k in cols])
+
+
+def interp_yaw(samples, at):
+    if len(samples) < 2:
+        return None
+    a = np.asarray(samples, float)
+    order = np.argsort(a[:, 0])
+    a = a[order]
+    if at < a[0, 0] or at > a[-1, 0]:
+        return None
+    yaw = np.unwrap(np.radians(a[:, 4]))
+    return float(np.degrees(np.interp(at, a[:, 0], yaw)))
+
+
+def first_after(times, at, limit_ticks=20):
+    end = at + limit_ticks / 20.0
+    later = [x for x in times if at < x <= end]
+    return min(later) if later else None
+
+
+def retaliation_summary(own_samples, opp_samples, hurt_times, swings, attack_uses=None):
+    """Packet-visible response after the recorder owner is hurt."""
+    if not hurt_times:
+        return {"events": 0}
+    delays, attack_delays, new_attack_delays, yaw0, yaw5, yaw10 = [], [], [], [], [], []
+    expired = attack_expired = 0
+    reactive_events = 0
+    for h in hurt_times:
+        hit = first_after(swings, h, 20)
+        if hit is None:
+            expired += 1
+        else:
+            delays.append((hit - h) * 20.0)
+        if attack_uses is not None:
+            ah = first_after(attack_uses, h, 20)
+            if ah is None:
+                attack_expired += 1
+            else:
+                attack_delays.append((ah - h) * 20.0)
+            quiet_before = not any(h - 0.1 <= x < h for x in attack_uses)
+            if quiet_before:
+                reactive_events += 1
+                if ah is not None:
+                    new_attack_delays.append((ah - h) * 20.0)
+        op = interp_series(opp_samples, h, (1, 2, 3))
+        ow = interp_series(own_samples, h, (1, 2, 3))
+        if op is None or ow is None:
+            continue
+        rel = op - ow
+        want = math.degrees(math.atan2(-rel[0], rel[2]))
+        for off, out in ((0.0, yaw0), (0.25, yaw5), (0.5, yaw10)):
+            y = interp_yaw(own_samples, h + off)
+            if y is not None:
+                out.append(abs(wrap(want - y)))
+    def med(x):
+        return float(np.median(x)) if x else 0.0
+    def p90(x):
+        return float(np.percentile(x, 90)) if x else 0.0
+    n = len(hurt_times)
+    return {"events": n,
+            "swing_median_ticks": med(delays),
+            "swing_p90_ticks": p90(delays),
+            "swing_within10_share": float(np.mean(np.array(delays) <= 10.0)) if delays else 0.0,
+            "swing_within20_share": float(np.mean(np.array(delays) <= 20.0)) if delays else 0.0,
+            "expired_no_swing": expired,
+            "attack_median_ticks": med(attack_delays),
+            "attack_p90_ticks": p90(attack_delays),
+            "attack_within10_share": float(np.mean(np.array(attack_delays) <= 10.0)) if attack_delays else 0.0,
+            "attack_within20_share": float(np.mean(np.array(attack_delays) <= 20.0)) if attack_delays else 0.0,
+            "expired_no_attack": attack_expired,
+            "reactive_events": reactive_events,
+            "reactive_attack_median_ticks": med(new_attack_delays),
+            "reactive_attack_p90_ticks": p90(new_attack_delays),
+            "reactive_attack_within10_share": float(np.mean(np.array(new_attack_delays) <= 10.0)) if new_attack_delays else 0.0,
+            "yaw_error_hurt_median": med(yaw0), "yaw_error_hurt_p90": p90(yaw0),
+            "yaw_error_plus5_median": med(yaw5), "yaw_error_plus5_p90": p90(yaw5),
+            "yaw_error_plus10_median": med(yaw10), "yaw_error_plus10_p90": p90(yaw10)}
+
+
 def scan(path):
     rows = []
     with open(path) as f:
@@ -134,6 +222,7 @@ def scan(path):
     marks = []
     player_names = {}
     own_samples = []
+    entity_samples = defaultdict(list)
     close_time = 0.0
     last_t = None
     errors = 0
@@ -177,6 +266,8 @@ def scan(path):
                 elif pid == 0x05:
                     r = Reader(p)
                     own["yaw"], own["pitch"] = r.take(">ff")
+                    if own["pos"] is not None:
+                        own_samples.append((t, own["pos"][0], own["pos"][1], own["pos"][2], own["yaw"]))
                 elif pid == 0x0A:
                     swings.append(t)
                     if d is not None and d < 3.5:
@@ -212,12 +303,14 @@ def scan(path):
                     uuid = r.take("16s")  # protocol-47 spawn-player UUID is binary, not text
                     x, y, z = r.take(">iii")
                     ents[eid] = {"pos": np.array([x / 32.0, y / 32.0, z / 32.0]), "kind": "player", "uuid": uuid}
+                    entity_samples[eid].append((t, *ents[eid]["pos"]))
                     pos_samples[eid] += 1
                 elif pid in (0x0E, 0x0F):
                     eid = r.varint()
                     r.take("B")  # object/mob type
                     x, y, z = r.take(">iii")
                     ents[eid] = {"pos": np.array([x / 32.0, y / 32.0, z / 32.0]), "kind": "entity"}
+                    entity_samples[eid].append((t, *ents[eid]["pos"]))
                     pos_samples[eid] += 1
                 elif pid == 0x13:
                     count = r.varint()
@@ -235,12 +328,14 @@ def scan(path):
                     if eid in ents:
                         delta = np.array([sb(r.take("b")), sb(r.take("b")), sb(r.take("b"))]) / 32.0
                         ents[eid]["pos"] = ents[eid]["pos"] + delta
+                        entity_samples[eid].append((t, *ents[eid]["pos"]))
                         pos_samples[eid] += 1
                 elif pid == 0x18:
                     eid = r.varint()
                     if eid in ents:
                         x, y, z = r.take(">iii")
                         ents[eid]["pos"] = np.array([x / 32.0, y / 32.0, z / 32.0])
+                        entity_samples[eid].append((t, *ents[eid]["pos"]))
                         pos_samples[eid] += 1
                 elif pid == 0x12:
                     eid = r.varint()
@@ -300,6 +395,7 @@ def scan(path):
         "own_velocity_events": len(own_velocity),
         "marks": len(marks),
         "post_hit_forward_speed": post_hit_motion_curve(own_samples, opp_hurt),
+        "retaliation": retaliation_summary(own_samples, entity_samples.get(choose_opp(), []), own_hurt, swings, attack_uses),
     }
     return out
 
