@@ -1,4 +1,4 @@
-# mc-pvp-ai
+# TenetOne
 
 A Minecraft Java 1.8.9 PvP agent trained from randomly initialised weights with
 reinforcement learning and self-play. No existing bot or pretrained model supplies behaviour.

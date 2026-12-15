@@ -1,0 +1,316 @@
+# MASTER PROJECT HANDOFF: mc-pvp-ai (session "TenetOne")
+
+Written 2026-12-15 about 17:05 CET by the parent session
+(https://app.devin.ai/sessions/b1d5561a497541fd95ed1aa7ecba84d6) for the receiving session
+"Handoff TenetOne" (devin-7eda6863677740ea82a2ca8952224dde).
+
+How to read this: sections 1 to 24 are the parent's own account. The parent's context has been
+summarised 18 times, so anything older than the last few hours comes from those summaries, not
+from direct memory. All 18 summaries and the recent transcript are shipped verbatim in
+`09_history.tar.gz`; where this document and a summary disagree, check the files and git log.
+Labels used: [measured] = from a tool output, [code] = read from the repo, [inferred],
+[unverified].
+
+## 1. Project Overview
+A Minecraft Java 1.8.9 PvP player trained from random weights with reinforcement learning and
+self-play, in a custom vectorised 1.8.9 simulator, and deployed as an ordinary protocol-47
+client on real 1.8.x servers. Repo name `mc-pvp-ai`, Python package `mcpvp`. Not published
+anywhere; no git remote. The owner (Zeyad, in-game name CKingsley) has not approved any GitHub
+publication.
+
+## 2. Original Vision and Objectives
+Owner's words: "one of the most capable independently trained Minecraft 1.8.9 PvP AI players
+possible"; "an actual AI that learns how to play Minecraft competitively, understands the
+game's mechanics, develops its own strategies, adapts to opponents, and performs movements and
+combat techniques like an experienced professional Minecraft PvP player."
+End state: fights the owner, plays alongside him, fights other agents, combos, bridges, adapts
+to opponents, several PvP modes. Methods named: RL, self-play, imitation from recordings,
+curriculum, opponent modelling, evaluation, real-server experience.
+
+## 3. Complete Requirements and Constraints
+- Legit: "fully legit, no extra reach, no extra cheats or anything, like the same thing that I
+  have." Normal protocol-47 client, server-side hit registration, no hidden information, no
+  packet exploits, no anti-cheat bypasses. Unfair edges exist ONLY on training-only sparring
+  opponents inside the simulator (owner asked for that); the learner never gets them.
+- Human: "it should all be human", including "freestyling on the enemy when the bot gets the
+  enemy in combo". Click timing, camera, keys, strafes, sneak, blocking must look human.
+- Anti-cheat: "the bot should hit zero checks on them ... absolutely zero, zero flags", and
+  "don't let that ... decrease the performance of the bot. I want it to be stronger than ever".
+  Tests run only on the private test servers.
+- Priority by tiers, best (largest) model first.
+- Latest playtest requirements (2026-12-15 16:28 and 16:37 CET): click faster; hold combos
+  longer than 2 hits; hit back when he strafes to its side and combos it; "I want the model to
+  hold me on combo, even if I'm just sprinting at it, not hitting back, not trading."
+- Working rules: every reply starts with `[P]` on its own line; short direct messages; report
+  results the moment they land ("Always update me instantly"); fully autonomous; numbered zip
+  names with no spaces (Windows `tar` broke on `mc-pvp-ai (1).zip`); no merge/publish without
+  approval; never expose secrets; T4 uses FP16 autocast + GradScaler, never BF16; keep the
+  delivered medium model as a baseline; do not claim Stockfish-style search or universal
+  zero-flag status without evidence.
+
+## 4. System Architecture [code]
+- `mcpvp/sim/duel.py`: vectorised (N envs x 2 players) 1.8.9 melee simulator: movement, sprint,
+  knockback, invulnerability ticks, latency rings (HIST=16), boxing rules (`open`,
+  `hits_to_win`, `damage_enabled`).
+- `mcpvp/sim/world.py`: voxel world, moveEntity port, full-cube collision, ray tracing, block
+  placement.
+- `mcpvp/rl/env.py`: observations (what a player can see, delayed by `reaction` ticks, plus a
+  short memory of opponent motion and lead estimates), 9 discrete action heads (keys, sprint,
+  jump, sneak, click, use, yaw bin, pitch bin), `HumanCfg` hand/eye model, `RewardCfg`,
+  `EdgeCfg`, scripted bots (`idle, chaser, strafer, rusher, circler`).
+- `mcpvp/rl/vec.py`: multi-process envs over shared memory.
+- `mcpvp/rl/model.py`: MLP actor-critic; `fit_obs` widens older checkpoints with zero weights
+  when observations are appended.
+- `mcpvp/rl/train.py`: PPO, snapshot pool, stage curriculum, held-out eval, Elo, auto-resume.
+- `mcpvp/rl/bridge.py`, `train_bridge.py`: bridging env and trainer.
+- `mcpvp/live/protocol.py, agent.py, bridge.py, record.py`: protocol-47 client that runs the
+  same simulator as its local prediction, and the recording relay.
+- `mcpvp/il/replay.py`: turns recordings into per-tick observations/actions.
+- `scripts/`: `play.py` (owner's launcher, records), `live_duel.py` (refereed bot vs bot,
+  `--boxing N`), `live_bridge.py`, `match.py` (checkpoint vs checkpoint), `humancheck.py`,
+  `distill.py`, `golden.sh`, `gen_scenarios.py`.
+- `harness/java/Golden.java`: replays inputs through real 1.8.9 server classes.
+- `docs/mechanics.md`, `docs/rocket_league_training_methodology.md`.
+
+## 5. Model Architecture and Versions
+`SIZES = {small: (256,256), medium: (512,512,512), large: (1024,1024,1024,1024)}` [code].
+Parameters: medium about 1.14M now (1,125,927 before observations were widened); large
+6,487,079 (6,452,263 before). XL about 25.5M and XXL about 101.3M were only throughput
+benchmarks. Bridge model: hidden [256,256].
+Versions delivered to the owner:
+- v7, v8: medium at 1.24B steps (`runs/cand_medium_1244.pt`). v8 = v7 + respawn client fixes.
+- v9 (`pkg/mc-pvp-ai-v9.zip`): `best.pt` = large at iteration 1025, about 1.56B steps
+  (`gate/L_v9.pt`); `medium.pt` newest medium then; `previous.pt` the v7/v8 medium;
+  `bridge.pt`. This is the last package the owner has, and the only large he has played.
+- `runs/baseline_medium.pt`: the first medium the owner fought and liked. Keep it.
+
+## 6. Dataset Inventory
+No dataset drives training; experience is generated by the simulator.
+- Human recordings (the only human data), in `human/`:
+  - `CKingsley-20261215-162110.jsonl` (18,020 lines): 3 boxing rounds vs v9 large, owner won
+    100-90, 100-83, 100-71.
+  - `CKingsley-20261215-163556.jsonl` (3,064 lines): one 62 s round, bot 67 hits, owner 27;
+    owner first waited, then traded, then only sprinted in without swinging.
+  Format: one JSON per line, `{"t","d":"c"|"s","id","p":hex}` packets plus `{"mark":...}`
+  lines without `d` (filter them). Not yet converted with `mcpvp.il.replay`; no imitation
+  training has been done.
+- Golden traces: `tests/golden/traces.jsonl` (437 lines), from the real server classes.
+
+## 7. Training Methodology
+PPO, 16,384 envs, rollout 64, 2 epochs, minibatch 32,768, gamma 0.995, lambda 0.95, clip 0.2,
+entropy 0.01, AMP FP16. Self-play league: opponents per env are scripted bots, a mirror of the
+current policy, and a pool of 24 frozen snapshots (one taken every 25 iterations). 30% of
+non-learning opponents get extra reach 0.25 to 1.5 blocks, and half of the scripted ones among
+those also lose hand/eye limits. Curriculum stages in `configs/duel.yaml`; both fighting runs
+are in the manually selected `combo` stage: half walled armoured duels, half open boxing to 25
+hits, max 2400 ticks. Large was at one point distilled from the medium (`scripts/distill.py`,
+`runs/large_v4/distilled.pt`) and then continued with PPO; that is what made it overtake.
+
+## 8. Complete Training History (condensed; details in `09_history.tar.gz`)
+1. `runs/duel`, `duel_v2`: first agents without hand model.
+2. `duel_human`, `duel_human_large`: hand/eye model added.
+3. `medium_v3`: the long medium run; 793M steps beat the owner's baseline 75.7/22.4; 1.24B
+   beat it 84/15 and became v7; flat on combos vs equals afterwards.
+4. `large_v3` then `large_v4`: large trailed the medium (42/54 at 1.10B) until distillation;
+   after distillation +70M steps it beat v7 56/42; at about 1.56B it beat v7/v8 59.4/38.9 and
+   the newest medium 53/44 and shipped as v9; at iteration 1250 (about 1.93B) it beat v9 large
+   56.6/40.8 and the newest medium about 54/43 (2,000 simulator games each) [measured].
+5. Changes along the way: combo reward (0.02, then 0.06 on medium; in a mirror match it
+   cancels, so it did not move combos vs equals); click bursts `click_persist 0.2`; higher key
+   and gaze costs; opponent-motion memory and lead observations; boxing stage.
+6. Bridge: `bridge_v1`, then `runs/bridge` with hand model, slot cost, right-click gap, `far`
+   and `fast` stages.
+
+## 9. Current Training State (snapshot taken about 16:58 CET)
+All three trainers were still RUNNING on the parent VM when this was written.
+| run | command | snapshot shipped | steps | notes |
+|---|---|---|---|---|
+| large | `python -m mcpvp.rl.train --config runs/large_v4/config_combo07.yaml --set hidden=large stage=combo run_dir=runs/large_v4 total_steps=2e10 workers=14 ppo.lr=1.0e-4` | `runs/large_v4/ckpt_0001325.pt` | 2,013,281,600 | best_elo 1394.7; restarted at it 1300 with config_combo07 |
+| medium | `python -m mcpvp.rl.train --config runs/medium_v3/config_combo06.yaml --set stage=combo run_dir=runs/medium_v3 total_steps=2e10 workers=12` | `runs/medium_v3/ckpt_0001675.pt` | 2,551,990,400 | still on the old code/config in memory |
+| bridge | `python -m mcpvp.rl.train_bridge --config configs/bridge.yaml --set total_steps=3e9` | `runs/bridge/` (ckpt_0002780 and neighbours) | 1,093,140,480 | stage `fast`, success about 0.98 |
+- Checkpoints hold `model, opt, scaler, it, steps, stage, elo, best_elo, pool (names), cfg`.
+  Pool weights are separate files in `<run>/pool/`. Rerunning the same command resumes from
+  the newest `ckpt_*.pt`.
+- NOT preserved, so continuation is not bit-exact: numpy RNG state of the trainer and envs,
+  env states in the workers, and the in-progress rollout. Optimizer and GradScaler state ARE
+  preserved.
+- config_combo07 (large only, started 16:44 CET at iteration 1300) differs from combo06 by:
+  opponents `{strafer 0.1, rusher 0.1, circler 0.1, mirror 0.4, pool 0.3}` and reward
+  `swing: 0.003`. At iteration 1330 it had about 44M steps under the new config: cps 2.34,
+  combo_len 1.25, combo_share 0.117. Too early to judge. Nothing from it is validated.
+- KNOWN CONFIG BUG found while writing this: `--set ppo.lr=1.0e-4` writes a top-level key
+  `ppo.lr` instead of `cfg["ppo"]["lr"]` (train.py line 340), so the large run has in fact
+  been training at lr 2e-4, not 1e-4 [code + checkpoint cfg]. Decide deliberately whether to
+  fix it; it has been in effect for the whole large_v4 run.
+
+## 10. Checkpoints and Model Artifacts
+See section 23 for archive contents. Key files:
+- `gate/L_v9.pt`: the v9 large (iteration 1025). Baseline every new large must beat.
+- `gate/L_pre_rusher.pt`: large iteration 1300, last checkpoint before config_combo07.
+- `runs/large_v4/ckpt_0001325.pt`, `best.pt`, `distilled.pt`.
+- `runs/medium_v3/ckpt_0001675.pt`, `best.pt`, pool.
+- `runs/baseline_medium.pt`, `runs/cand_medium_1244.pt` (v7/v8), `cand_medium_now.pt`,
+  `cand_large_1102.pt`.
+- `runs/bridge/*`, `runs/bridge_v1`, `runs/bridge_best_sim100.pt`.
+Left on the parent VM only (older or redundant): `runs/duel, duel_v2, duel_human,
+duel_human_large, large_v3`, other `cand_*`, older large_v4 checkpoints, `/tmp/L3.pt`
+(a large near iteration 1250; humancheck passed, Grim walled 16 rounds and boxing 5 rounds
+finished with 0 failure lines, but that run was never reported or packaged).
+
+## 11. Source Code and File Structure
+`01_source.tar.gz` is the working tree at commit `3dc34a9` (33 commits, branch as in the
+bundle), without `runs/` and `.venv/`. `mc-pvp-ai.bundle` is the full git history
+(`git clone mc-pvp-ai.bundle`). Layout as in section 4 and `README.md` (README's "Not built
+yet" list is stale: bridging, boxing and recordings exist).
+
+## 12. Development Environment
+Ubuntu, Python 3.10.12, venv at `repo/.venv`, PyTorch 2.14.1+cu130 (`pip_freeze.txt`).
+Setup: `python3 -m venv .venv; .venv/bin/pip install torch --index-url
+https://download.pytorch.org/whl/cu130; .venv/bin/pip install -e '.[dev]'`.
+Java 8 runtime in `jre8.tgz` for the 1.8.x servers. Paths the scripts expect: `~/data/mc189`
+(`server.jar`, `server-mcp.jar`, decompiled `src`), `~/data/ac/grim`, `~/data/ac/intave`.
+Regression gate: `.venv/bin/pytest -q` (87 passed) and
+`MC189=$HOME/data/mc189 ./scripts/golden.sh` (437 traces, rc 0).
+
+## 13. Hardware and Resource Configuration
+Parent VM: 32 cores, 125 GB RAM, one NVIDIA Tesla T4 (15,360 MiB, driver 580.196.07). Three
+trainers share the GPU (about 7.4 GB used, 98% utilisation); large runs at about 55 to 60k
+steps/s, bridge about 30k. A child session does not inherit the GPU; it must be started with
+one. Without a GPU, training is not practical; evaluation and live tests still work slowly.
+
+## 14. Experiments and Benchmarks [measured unless marked]
+- Simulator matches (2,000 games): see section 8.
+- Owner playtest of v9 large (boxing to 100): lost 90, 83, 71 to 100. Recording 1: owner
+  2,333 swings, burst interval median 100 ms (about 9 to 10 clicks/s in bursts), 33% of his
+  hits in 3+ runs (longest 13); bot 10% (longest 4), bot clicks about 2.1 to 2.3 per second.
+  Bot facing error when it got hit: about 22 degrees early, 32 degrees deep in his combos;
+  owner's tracking error median 5.7 degrees. Hits by round third (owner-bot): 24-31, 26-28,
+  26-27 in the first third; 39-24, 40-24, 39-14 in the last third.
+- Recording 2: bot held an 11-hit and a 4-hit run while the owner waited; 1 to 2 hit runs
+  with 20 to 37 degree aim error while he traded; 30 straight hits at 1.67/s (limit 2/s)
+  while he only sprinted in, with hits from 0.2 to 1.5 blocks and once facing 114 degrees
+  away.
+- Simulator reproduction: v9 large vs the new `rusher` bot lands 1.3 hits/s, opponent inside
+  1.5 blocks 25.5% of ticks, yaw error median 11.4, p90 70.6.
+- Round-clock test: observation column 38 is `t/max_ticks`. v9 large vs itself in boxing to
+  100 over 2400 ticks; the side whose clock is held early takes 49.3%, 50.0%, 53.2%, 56.5% of
+  hits in successive 30 s quarters. The policy plays worse the later the clock reads.
+- Humancheck (`scripts/humancheck.py`): v9 large and `/tmp/L3.pt` pass every item.
+- Anti-cheat: Grim clean for v9 large (16 walled rounds, 5 boxing rounds to 100) and for the
+  bridge model after the right-click gap (39/40). Intave: bridge 0 detections after the gap
+  (39/40); large walled 10 rounds: 5 "missed attack packet", no movement/aim/reach. A real
+  unmodified 1.8.9 client is also flagged by this Intave build (15.0.0-pre8, cloud checks off,
+  no token), so zero local Intave flags is not a reliable gate.
+- Bridging: 15-block gap about 3.75 s in the simulator and 4.2 s live, which is
+  walking-backwards pace; no telly/god bridge yet.
+
+## 15. Successful Implementations
+Simulator checked against real classes; live client with 0 "moved wrongly"; boxing mode;
+round-start and head-movement fixes; many client-fidelity fixes found via Grim (reach one tick
+ahead, sprint state on corrections, block-hit interact packets, sprint-stop bundled with
+health, idle position packet on the 21st tick, respawn timing, respawn ground state, food-level
+sprint reset); humanised bridging; humancheck; recording relay; distillation; numbered
+packages.
+
+## 16. Failed Experiments and Known Issues
+- Raising the combo reward (x3) did not change combos against an equal opponent.
+- More PPO steps on the medium past about 1.5B bought almost nothing.
+- `click_persist` 0.6 and 0.85 and a slower hand, tested live: did not clear Intave's aim
+  check; 0.85 would slow combos; reverted.
+- Bridging "24-block gap 0%" was a world-size limit (40 blocks), not a model failure.
+- Reading only the Paper console made an Intave bridge run look clean; Intave logs to
+  `plugins/Intave/logs/intave<date>.log`. Always read that file.
+- Intave movement flags after a sprint hit followed by a hit on the next tick: traced to
+  Intave not reading the sprint-stop message; not worked around on purpose (it would cost
+  hits). Owner has not ruled on it.
+- One Grim knockback case (sprint hit on a sub-0.03-block tick) flags from Grim's side
+  [inferred from Grim code, not reproduced with a real client].
+- Trainer restart sometimes dies with `EOFError` / leaked shared_memory warnings; rerun.
+- Open: combos against a skilled human, side-strafe tracking, low click rate, getting run
+  through by a sprinting opponent, late-round decline.
+
+## 17. Technical Discoveries
+- Combo length scales with the skill gap; an equal opponent escapes. Against weaker
+  opponents the medium put half its hits in 3+ runs.
+- The policy only saw a 150 ms old snapshot; adding motion memory and lead estimates was the
+  observation change that let training move again.
+- The policy conditions on the round clock and was only trained on rounds of about 20 s, so
+  it degrades in long live rounds.
+- One well-timed click per hit is optimal in the simulator, which is why it clicks about 2
+  times a second; on a real server that timing is fragile, and it looks unlike a person.
+- On open ground a fight drifts 200+ blocks; teleporting both players back from that far
+  makes a 1.8 server hide them from each other.
+
+## 18. Previous Decisions and Their Reasoning
+- Build an own simulator instead of running Minecraft: throughput (tens of thousands of
+  steps/s on one T4) with correctness held by golden traces.
+- Hand/eye limits live between policy and game, so the policy still chooses everything but
+  cannot act faster than a hand.
+- Nothing replaces the owner's current model unless it wins head to head, passes humancheck,
+  passes Grim live in walled and boxing, and has 0 "moved wrongly".
+- Do not tune behaviour to dodge anti-cheat false positives without the owner's say.
+- Large gets most attention (owner's priority order).
+
+## 19. Outstanding Tasks
+1. Combos/side-tracking/click rate/sprint-in opponent (current work, section 20).
+2. Use the recordings: run `mcpvp.il.replay`, build human-derived opponents or imitation.
+3. Validate and package the next large as `mc-pvp-ai-v10.zip`.
+4. Intave combat still not at zero; decide with the owner how to treat its false positives.
+5. Bridging styles: fast, god, telly; none exists yet.
+6. Research 1.8 combo/bridge techniques against the 1.8.9 code (`docs/mechanics.md`).
+7. Final report with numbered zips; README refresh.
+Task list state in the parent: tasks 1 to 4, 6, 10, 11 completed; 8 and 12 in progress; 5, 7,
+9, 13 to 17 pending (several of those are in fact partly done, see above).
+
+## 20. Immediate Next Steps
+The last completed milestone is commit `3dc34a9`:
+- `mcpvp/live/agent.py`: `CLOCK_HOLD, CLOCK_BACK = 384, 128`; once the local clock reaches 384
+  ticks it steps back 128 (a multiple of the 16-slot history ring). Live boxing check with
+  v9 large vs itself: 3 rounds to 100 finished, 0 "moved wrongly", 0 Grim failure lines
+  [measured]. Not yet in any package, not yet played by the owner.
+- `rusher` (sprints in, never swings) and `circler` (same, swinging) bots, both holding one
+  strafe key 1.5 s at a time; `RewardCfg.swing` per swing within `SWING_NEAR = 1.0` block of
+  reach; `self.elo` merge on resume so new bot names do not break old checkpoints.
+Next, in order:
+1. Let large train under config_combo07 for a few hundred million steps. Measure with
+   `rush.py` from `10_analysis_scripts.tar.gz` (hits/s vs `rusher`, share of ticks
+   with the opponent inside 1.5 blocks, yaw error) and `scripts/match.py` vs `gate/L_v9.pt`
+   and `gate/L_pre_rusher.pt` with `--stage combo` and `--stage boxing`, 2,000 games.
+2. Check that `cps` rises toward human burst rates without failing humancheck (limit 14/s).
+3. If side-tracking does not improve, add opponents that strafe and hit like the recordings.
+4. Gate: humancheck, Grim walled 16 rounds, Grim boxing 5 rounds to 100, Intave (read its own
+   log), then package v10 with the clock fix and send the owner the Windows commands:
+   `cd %USERPROFILE%` / `tar -xf Downloads\mc-pvp-ai-v10.zip` / `cd mc-pvp-ai-v10` /
+   `..\.venv\Scripts\pip install -e ".[dev]"` / `..\.venv\Scripts\python scripts\play.py`.
+5. Ask the owner the one open question: in the sprint-in test, did it feel bad because it
+   let him get close or because hits came slowly.
+
+## 21. Long-Term Roadmap
+Imitation/adversarial training from more recordings; opponent modelling (recurrent memory);
+more modes (sumo, armoured duels with items, projectiles, potions); bridging styles and
+bridge-fight combination; teammates; real-server experience in the loop; larger models only
+when the large stops improving.
+
+## 22. References and External Resources
+- `docs/mechanics.md` (verified mechanics with source method names),
+  `docs/rocket_league_training_methodology.md`, `rlgym/` notes.
+- Decompiled 1.8.9 server (`mc189/src`), Grim source (`grim-src/Grim`). Intave's decompiled
+  source (1.4 GB, `~/data/intave-src`) stays on the parent VM.
+- Intave has no cloud token configured; do not ask for or print one in logs.
+
+## 23. Asset Transfer Verification
+See `MANIFEST.txt` (sizes, sha256, upload status for each archive). Each archive was created
+on the parent VM; "uploaded" means the platform returned an attachment URL, which was then
+attached to the message sent to the receiving session. The receiving session must verify the
+sha256 after download; the parent cannot see the child's disk.
+
+## 24. Missing Information and Unresolved Questions
+- Trainer/env RNG state and worker env state are not saved (section 9).
+- The parent's memory before its 18 summaries is second-hand; use `09_history.tar.gz`.
+- Whether the receiving session has a GPU and enough disk is unknown to the parent.
+- Whether training should stop on the parent VM once the child resumes (two sessions
+  training the same run would diverge). The owner has not said.
+- lr bug in section 9: fix or keep.
+- Owner's answer to the question in section 20 step 5.
+- Whether Intave's sprint-hit false positive should be worked around.
+- No person has played anything newer than v9.
