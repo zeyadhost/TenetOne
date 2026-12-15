@@ -20,7 +20,7 @@ ppo:
 reward: {win: 1.0, damage: 1.0, approach: 0.02, aim: 0.002, hit: 0.05, combo: 0.02}
 # Hand and eye limits between the policy and the game; see HumanCfg.
 human: {mouse_lag: 0.5, mouse_noise: 0.05, click_gap: [1, 2], click_persist: 0.2, key_jitter: 0.25, reaction: 3,
-        jerk_cost: 3.0e-4, key_cost: 2.0e-3, sneak_cost: 1.0e-2, block_cost: 1.0e-2,
+        jerk_cost: 3.0e-4, key_cost: 5.0e-3, sneak_cost: 1.0e-2, block_cost: 1.0e-2,
         gaze_cost: 3.0e-3, gaze_slack: 5.0, gaze_full: 15.0}
 # Training-only sparring opponents with unfair advantages; see EdgeCfg. The learner never has them.
 edge: {share: 0.3, reach: [0.25, 1.5], raw_share: 0.5}
