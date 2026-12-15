@@ -279,7 +279,6 @@ class LiveAgent:
         s = self.sim
         w = self._world(s.pos[0, 0])
         yaw, pitch, g = float(s.yaw[0, 0]), float(s.pitch[0, 0]), bool(s.on_ground[0, 0])
-        self.pos_ticks += 1
         moved = self.last is None or ((w - self.last[0]) ** 2).sum() > 9.0e-4 or self.pos_ticks >= 20
         turned = self.last is None or yaw != self.last[1] or pitch != self.last[2]
         if moved and turned:
@@ -290,8 +289,8 @@ class LiveAgent:
             self.conn.send(0x05, struct.pack(">ff?", yaw, pitch, g))
         else:
             self.conn.send(0x03, struct.pack(">?", g))
-        if moved:
-            self.pos_ticks = 0
+        # EntityPlayerSP.onUpdateWalkingPlayer counts after it has decided, so the reminder comes on the 21st tick.
+        self.pos_ticks = 0 if moved else self.pos_ticks + 1
         self.last = (w.copy() if moved else self.last[0], yaw, pitch)
 
     def tick(self):

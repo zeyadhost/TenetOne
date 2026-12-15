@@ -261,6 +261,11 @@ def main():
         winner, score = box_round(srv, hits, names, a.boxing)
         results.append(dict(round=rnd, winner=winner, score=score, seconds=round(time.time() - t0, 1)))
         print(results[-1], flush=True)
+    if a.boxing:
+        # Leave them where a walled match on the same world expects to find them at login.
+        srv.cmd(f"tp AgentA -3.0 {y} 0.0")
+        srv.cmd(f"tp AgentB 3.0 {y} 0.0")
+        time.sleep(0.5)
     for rnd in range(0 if a.boxing else a.rounds):
         for n in names:
             for item in ARMOR:
