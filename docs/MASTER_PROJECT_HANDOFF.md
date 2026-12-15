@@ -314,3 +314,23 @@ sha256 after download; the parent cannot see the child's disk.
 - Owner's answer to the question in section 20 step 5.
 - Whether Intave's sprint-hit false positive should be worked around.
 - No person has played anything newer than v9.
+
+## 25. Handoff Session Update (2026-12-15, receiving session)
+- Ownership moved to the receiving session. Parent trainers were stopped; the parent hit its quota
+  before sending a final archive. The newest transferred large checkpoint remains
+  `runs/large_v4/ckpt_0001350.pt` (it 1350, 2,049,982,400 steps). Parent event logs show medium
+  stopped after writing `ckpt_0001725.pt` and bridge after `ckpt_0002860.pt`, but those two files
+  were not transferred before the parent slept; the local copies are `ckpt_0001700.pt` and
+  `ckpt_0002840.pt` [measured from transferred files + parent events].
+- Receiving machine: 8 CPU cores, 31 GB RAM, one Tesla T4 15 GB, driver 580.196.07. The large
+  trainer was resumed alone with `workers=4`, `n_envs=16384`, `ppo.minibatch=32768`; CPU worker
+  count is the deliberate reduction for this machine [measured].
+- Large resume started from `ckpt_0001350.pt` after backing it up to
+  `~/data/gate/L_handoff_it1350.pt`. Early throughput here was about 70k overall learner steps/s;
+  cps still fluctuated around 2.1 to 2.4, too early to judge config_combo07 [measured].
+- Recording conversion bug found and fixed: `mcpvp.il.replay` replayed boxing recordings with the
+  default walled-duel rules. Because real boxing rounds drift far across open ground, most ticks
+  failed to reproduce (first recording 9.5%, second 9.0%). With open boxing rules the same
+  conversion reproduces 63.7% and 75.5% of ticks; click rates are unchanged by the fix, while the
+  obviously wrong jump-rate reading dropped from about 0.8 to about 0.03 [measured]. Remaining
+  unreproduced ticks mean the recordings are not yet trustworthy enough for direct imitation.

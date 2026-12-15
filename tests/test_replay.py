@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from mcpvp.il.replay import decode, summarize
+from mcpvp.il.replay import Replay, decode, summarize
 
 DATA = Path(__file__).parent / "data"
 # The stand-in logs one input row for the tick it spawned on, before the recording has a
@@ -46,3 +46,9 @@ def test_keys_recovered(tmp_path):
 def test_summary(tmp_path):
     s = summarize(_decoded(tmp_path))
     assert s["ticks"] > 1000 and 0 < s["clicks_per_s"] < 20 and s["reproduced"] > 0.9
+
+
+def test_boxing_recording_uses_open_rules():
+    head = dict(v=1, name="Human", arena=[0.0, 4.0, 0.0], half=8, mode="boxing")
+    rp = Replay(head)
+    assert rp.rules.open and not rp.rules.damage_enabled

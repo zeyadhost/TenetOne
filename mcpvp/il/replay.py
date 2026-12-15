@@ -20,6 +20,7 @@ from mcpvp.live.agent import FAR, LiveAgent
 from mcpvp.live.protocol import Reader
 from mcpvp.live.record import load
 from mcpvp.rl.env import PITCH_BINS, YAW_BINS, HumanCfg
+from mcpvp.sim.duel import Rules
 
 # forward, strafe, jump key, sprint key
 CANDIDATES = np.array(list(itertools.product((-1, 0, 1), (-1, 0, 1), (0, 1), (0, 1))), np.int64)
@@ -46,7 +47,8 @@ class Replay(LiveAgent):
     """The recorded player's client, re-run tick by tick from their packets."""
 
     def __init__(self, head, human=None):
-        super().__init__(None, 0, head["name"], None, arena=head["arena"], conn=_NoSocket(),
+        rules = Rules(open=True, damage_enabled=False, max_ticks=2400) if head.get("mode") == "boxing" else None
+        super().__init__(None, 0, head["name"], None, arena=head["arena"], rules=rules, conn=_NoSocket(),
                          n=len(CANDIDATES), human=human or HumanCfg())
         if float(head.get("half", self.rules.platform_half)) != self.rules.platform_half:
             raise ValueError("recording was made in a different arena size than the simulator rules")
