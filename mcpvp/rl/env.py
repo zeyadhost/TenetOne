@@ -53,6 +53,9 @@ class HumanCfg:
     key_cost: float = 2.0e-3     # per movement, jump or sprint key changing state
     sneak_cost: float = 1.0e-2   # per sneak press or release
     block_cost: float = 1.0e-2   # per sword-block press or release (right mouse button)
+    gaze_cost: float = 1.0e-3    # per tick spent looking well above or below the opponent
+    gaze_slack: float = 10.0     # degrees of vertical aim error that cost nothing
+    gaze_full: float = 30.0      # degrees past the slack at which the full gaze cost applies
 
 
 def wrap(a):
@@ -198,6 +201,9 @@ class DuelEnv:
         far = self.prev_dist > self.rules.reach
         rew = rew + rw.approach * np.where(far, np.clip(self.prev_dist - self.dist, -1, 1), 0.0)
         rew = rew + rw.aim * np.clip(1.0 - np.abs(self.yaw_err) / 30.0, 0, 1) - self.motor_cost
+        # A player keeps the opponent on screen even out of reach, where pitch has no other effect.
+        hm = self.hm
+        rew = rew - hm.gaze_cost * np.clip((np.abs(self.pitch_err) - hm.gaze_slack) / hm.gaze_full, 0, 1)
         w = s.winner
         fin = new
         rew[fin & (w == 0), 0] += rw.win

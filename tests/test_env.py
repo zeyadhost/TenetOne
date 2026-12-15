@@ -27,7 +27,7 @@ def test_obs_shape_and_range():
 
 def test_rewards_are_zero_sum_without_shaping():
     from mcpvp.rl.env import RewardCfg
-    free = HumanCfg(jerk_cost=0.0, key_cost=0.0, sneak_cost=0.0)
+    free = HumanCfg(jerk_cost=0.0, key_cost=0.0, sneak_cost=0.0, block_cost=0.0, gaze_cost=0.0)
     env = DuelEnv(64, Rules(walls=True), RewardCfg(approach=0.0, aim=0.0), human=free)
     rng = np.random.default_rng(0)
     for _ in range(300):
