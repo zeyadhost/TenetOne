@@ -39,6 +39,11 @@ public final class PacketTap {
                 }
                 ctx.fireChannelRead(msg);
             }
+
+            public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+                state.close();
+                ctx.fireChannelInactive();
+            }
         };
     }
 
@@ -74,6 +79,9 @@ public final class PacketTap {
         }
         if (outbound && CLIENT_KEEP.contains(id) || !outbound && SERVER_KEEP.contains(id)) {
             RecorderState.write(packet);
+        }
+        if (!outbound && id == 0x40) {
+            state.close();
         }
     }
 
