@@ -80,6 +80,32 @@ def burst_lengths(times, max_gap_ticks=4):
     return np.array(lens, dtype=float)
 
 
+def post_hit_forward_curve(samples, hit_times, first=-5, last=12):
+    """Mean/median forward speed in m/s around opponent-hurt events, by tick offset."""
+    if len(samples) < 2 or not hit_times:
+        return []
+    a = np.asarray(samples, float)
+    order = np.argsort(a[:, 0])
+    a = a[order]
+    yaw = np.unwrap(np.radians(a[:, 4]))
+    out = []
+    for off in range(first, last + 1):
+        vals = []
+        for h in hit_times:
+            t0, t1 = h + off / 20.0, h + (off + 1) / 20.0
+            if t0 < a[0, 0] or t1 > a[-1, 0]:
+                continue
+            x0 = np.array([np.interp(t0, a[:, 0], a[:, k]) for k in (1, 3)])
+            x1 = np.array([np.interp(t1, a[:, 0], a[:, k]) for k in (1, 3)])
+            y0 = np.interp(t0, a[:, 0], yaw)
+            fwd = np.array([-math.sin(y0), math.cos(y0)])
+            vals.append(float(np.dot(x1 - x0, fwd) * 20.0))
+        if vals:
+            out.append({"offset_ticks": off, "mean": float(np.mean(vals)),
+                        "median": float(np.median(vals)), "count": len(vals)})
+    return out
+
+
 def scan(path):
     rows = []
     with open(path) as f:
@@ -96,6 +122,7 @@ def scan(path):
     own_hurt, opp_hurt, opp_velocity, own_velocity = [], [], [], []
     marks = []
     player_names = {}
+    own_samples = []
     close_time = 0.0
     last_t = None
     errors = 0
@@ -135,6 +162,7 @@ def scan(path):
                     own["pos"] = list(r.take(">ddd"))
                     if pid == 0x06:
                         own["yaw"], own["pitch"] = r.take(">ff")
+                    own_samples.append((t, own["pos"][0], own["pos"][1], own["pos"][2], own["yaw"]))
                 elif pid == 0x05:
                     r = Reader(p)
                     own["yaw"], own["pitch"] = r.take(">ff")
@@ -260,6 +288,7 @@ def scan(path):
         "opponent_velocity_events": len(opp_velocity),
         "own_velocity_events": len(own_velocity),
         "marks": len(marks),
+        "post_hit_forward_speed": post_hit_forward_curve(own_samples, opp_hurt),
     }
     return out
 

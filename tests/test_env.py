@@ -221,3 +221,11 @@ def test_comboer_uses_persistent_wtaps_and_strafes():
         last = cur
         env.step(np.stack([bot_actions("idle", env, 0, rng), a], 1))
     assert seen_forward_neutral and seen_strafe[0] and seen_strafe[2] and max(durations) >= 3
+
+
+def test_wtap_shape_matches_measured_retreat_curve():
+    from mcpvp.rl.env import WTAP_TARGET, wtap_shape
+    assert wtap_shape(np.array(0), np.array(WTAP_TARGET[0])) == 1.0
+    assert wtap_shape(np.array(0), np.array(WTAP_TARGET[0] + 5.0)) == 0.0
+    assert wtap_shape(np.array(13), np.array(3.0)) == 0.0
+    assert 0.0 < wtap_shape(np.array(4), np.array(0.0)) < 1.0

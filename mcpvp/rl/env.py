@@ -21,6 +21,12 @@ ACTION_DIMS = (3, 3, 2, 2, 2, 2, 2, len(YAW_BINS), len(PITCH_BINS))
 OBS_DIM = 64
 MEM = 5  # ticks of the opponent's perceived motion kept in mind
 
+# Median forward speed after landing a hit in the owner's boxing recording, blocks/s by
+# ticks since that hit: retreat for a few ticks, then re-engage. Used only as a soft style
+# prior; the policy still chooses how closely to match it.
+WTAP_TARGET = np.array([-2.24, -1.81, -1.12, -0.54, -0.22, 0.16, 0.40,
+                       0.62, 0.97, 1.63, 2.64, 3.05, 3.21])
+
 KEY_AXES = [0, 1, 2, 3]             # forward, strafe, jump, sprint
 KEY_REST = [1, 1, 0, 0]             # their values with no key held
 
@@ -42,6 +48,7 @@ class RewardCfg:
     # hurt immunity and small timing errors. Air misses are not paid for here: they already
     # cost the 10-tick Minecraft miss delay.
     swing: float = 0.0
+    wtap: float = 0.0           # per tick, scaled by closeness to the measured post-hit retreat/re-engage curve
 
 
 @dataclass
@@ -93,6 +100,14 @@ def wrap(a):
     return (a + 180.0) % 360.0 - 180.0
 
 
+def wtap_shape(age, forward_speed):
+    """Soft similarity to the measured post-hit forward-speed curve, in [0,1]."""
+    valid = (age >= 0) & (age < len(WTAP_TARGET))
+    aa = np.clip(age, 0, len(WTAP_TARGET) - 1)
+    err = np.abs(forward_speed - WTAP_TARGET[aa])
+    return valid * np.clip(1.0 - err / 5.0, 0.0, 1.0)
+
+
 class DuelEnv:
     def __init__(self, n: int, rules: Rules, reward: RewardCfg | None = None, seed: int = 0,
                  start_dist=None, yaw_noise: float = 180.0, max_latency: int = 2, human: HumanCfg | None = None,
@@ -117,6 +132,7 @@ class DuelEnv:
         self.hurt = np.zeros((n, 2), np.int32)       # own red-flash timer
         self.opp_hurt = np.zeros((n, 2), np.int32)   # opponent red-flash timer as seen
         self.prev_dist = np.zeros((n, 2))
+        self.last_hit = np.full((n, 2), -10**9, np.int64)
         self.ep_stats = {}
         self._reset(np.ones(n, bool))
         self._geom()
@@ -133,6 +149,7 @@ class DuelEnv:
         self.opp_hurt[mask] = 0
         self.run[mask] = 0
         self.opp_run[mask] = 0
+        self.last_hit[mask] = -10**9
         e = self.edge
         on = self.edge_on[mask]
         self.sim.reach[mask, 1] = self.rules.reach + np.where(on > 0, self.rng.uniform(*e.reach, k), 0.0)
@@ -282,11 +299,16 @@ class DuelEnv:
             c = rw.combo * np.minimum(self.run, COMBO_CAP) * ev["hit"]
             rew = rew + c - c[:, ::-1]
         self.note_hits(ev["hit"], ev["hit"][:, ::-1])
+        self.last_hit = np.where(ev["hit"], s.t[:, None], self.last_hit)
         self._geom()
         self._remember()
         far = self.prev_dist > s.reach
         if rw.swing:
             rew = rew + rw.swing * ev["c_hit"]
+        if rw.wtap:
+            yr = np.radians(s.yaw.astype(np.float64))
+            fspeed = (-np.sin(yr) * s.mot[..., 0] + np.cos(yr) * s.mot[..., 2]) * 20.0
+            rew = rew + rw.wtap * wtap_shape(s.t[:, None] - self.last_hit, fspeed)
         rew = rew + rw.approach * np.where(far, np.clip(self.prev_dist - self.dist, -1, 1), 0.0)
         rew = rew + rw.aim * np.clip(1.0 - np.abs(self.yaw_err) / 30.0, 0, 1) - self.motor_cost
         # A player keeps the opponent on screen even out of reach, where pitch has no other effect.
