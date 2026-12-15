@@ -42,3 +42,10 @@ def test_scanrec_summarizes_positions_clicks_and_hurt(tmp_path):
     assert out["swings"] == 2 and out["close_swings"] == 2
     assert out["opponent_hurt_events"] == 1
     assert out["click_abs_yaw_error_median"] < 1.0
+
+
+def test_post_hit_distance_curve_interpolates_both_positions():
+    own = [(0.0, 0.0, 4.0, 0.0), (1.0, 0.0, 4.0, 0.0)]
+    opp = [(0.0, 3.0, 4.0, 0.0), (1.0, 4.0, 4.0, 0.0)]
+    curve = scanrec.post_hit_distance_curve(own, opp, [0.5], first=10, last=10)
+    assert curve[0]["median"] == 4.0

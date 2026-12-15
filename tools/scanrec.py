@@ -117,6 +117,34 @@ def post_hit_forward_curve(samples, hit_times, first=-5, last=12):
     return post_hit_motion_curve(samples, hit_times, first, last)
 
 
+def post_hit_distance_curve(own_samples, opp_samples, hit_times, first=-5, last=12):
+    """Recorder-to-opponent distance around opponent-hurt events, by tick offset."""
+    if len(own_samples) < 2 or len(opp_samples) < 2 or not hit_times:
+        return []
+    own = np.asarray(own_samples, float)
+    opp = np.asarray(opp_samples, float)
+    own = own[np.argsort(own[:, 0])]
+    opp = opp[np.argsort(opp[:, 0])]
+    lo = max(own[0, 0], opp[0, 0])
+    hi = min(own[-1, 0], opp[-1, 0])
+    out = []
+    for off in range(first, last + 1):
+        vals = []
+        for h in hit_times:
+            at = h + off / 20.0
+            if at < lo or at > hi:
+                continue
+            a = np.array([np.interp(at, own[:, 0], own[:, k]) for k in (1, 2, 3)])
+            b = np.array([np.interp(at, opp[:, 0], opp[:, k]) for k in (1, 2, 3)])
+            vals.append(float(np.linalg.norm(a - b)))
+        if vals:
+            out.append({"offset_ticks": off,
+                        "mean": float(np.mean(vals)),
+                        "median": float(np.median(vals)),
+                        "count": len(vals)})
+    return out
+
+
 def interp_series(samples, at, cols):
     if len(samples) < 2:
         return None
@@ -419,6 +447,8 @@ def scan(path):
         "marks": len(marks),
         "post_hit_forward_speed": post_hit_motion_curve(own_samples, opp_hurt),
         "post_clean_hit_forward_speed": post_hit_motion_curve(own_samples, clean_opp_hurt),
+        "post_hit_distance": post_hit_distance_curve(own_samples, entity_samples.get(opp, []), opp_hurt),
+        "post_clean_hit_distance": post_hit_distance_curve(own_samples, entity_samples.get(opp, []), clean_opp_hurt),
         "clean_hit_events": len(clean_opp_hurt),
         "post_taken_forward_speed": post_hit_motion_curve(own_samples, own_hurt),
         "retaliation": retaliation_summary(own_samples, entity_samples.get(choose_opp(), []), own_hurt, swings, attack_uses),
