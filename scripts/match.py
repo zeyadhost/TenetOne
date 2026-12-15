@@ -10,8 +10,8 @@ import json
 import numpy as np
 import torch
 
-from mcpvp.rl.env import ACTION_DIMS, BOTS, OBS_DIM, bot_actions
-from mcpvp.rl.model import Policy
+from mcpvp.rl.env import ACTION_DIMS, BOTS, EDGE_RAW, EDGE_REACH, EdgeCfg, bot_actions
+from mcpvp.rl.model import Policy, fit_obs
 from mcpvp.rl.train import COMBO_HITS, make_env
 
 GAMES = 2048
@@ -20,9 +20,7 @@ SEED = 90210          # not used by training or its evaluation
 
 def load(path, dev):
     ck = torch.load(path, map_location="cpu", weights_only=False)
-    state = ck["model"]
-    if state["actor.0.weight"].shape[1] != OBS_DIM:
-        raise ValueError(f"{path} was trained with a different observation layout than this code")
+    state, _ = fit_obs(ck["model"])
     # 2-D weights are the linear layers; the last one is the action head.
     hidden = [v.shape[0] for k, v in state.items() if k.startswith("actor.") and k.endswith(".weight") and v.ndim == 2][:-1]
     net = Policy(hidden).to(dev).eval()
@@ -30,10 +28,19 @@ def load(path, dev):
     return net, ck
 
 
-def match(a, b, cfg, games=GAMES, seed=SEED, dev="cuda"):
-    """`a`: Policy; `b`: Policy or bot name. Stats are from A's side."""
+def match(a, b, cfg, games=GAMES, seed=SEED, dev="cuda", reach=0.0, raw=False):
+    """`a`: Policy; `b`: Policy or bot name. Stats are from A's side.
+
+    `reach` and `raw` give B extra reach and remove its hand and eye limits.
+    """
     stage = cfg["stages"][-1]
     env = make_env(cfg, stage, games, seed)
+    if reach or raw:
+        env.edge = EdgeCfg(reach=(reach, reach))
+        env.edge_on[:] = EDGE_RAW if raw else EDGE_REACH
+        env._reset(np.ones(games, bool))
+        env._geom()
+        env.prev_dist = env.dist.copy()
     rng = np.random.default_rng(seed)
     res = np.full(games, -2)
     run = np.zeros((games, 2), np.int64)
@@ -78,6 +85,8 @@ def main():
     ap.add_argument("--games", type=int, default=GAMES)
     ap.add_argument("--set", nargs="*", default=[], metavar="human.KEY=VALUE",
                     help="override hand limits for this match, e.g. human.reaction=1")
+    ap.add_argument("--b-reach", type=float, default=0.0, help="extra reach for B, blocks (simulator only)")
+    ap.add_argument("--b-raw", action="store_true", help="B plays without hand and eye limits")
     a = ap.parse_args()
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     net_a, ck = load(a.a, dev)
@@ -86,7 +95,7 @@ def main():
         k, v = kv.split("=")
         cfg["human"][k.removeprefix("human.")] = json.loads(v)
     net_b = a.b if a.b in BOTS else load(a.b, dev)[0]
-    print(json.dumps(match(net_a, net_b, cfg, a.games, dev=dev)))
+    print(json.dumps(match(net_a, net_b, cfg, a.games, dev=dev, reach=a.b_reach, raw=a.b_raw)))
 
 
 if __name__ == "__main__":

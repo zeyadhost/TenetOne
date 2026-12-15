@@ -10,7 +10,7 @@ from multiprocessing import shared_memory
 
 import numpy as np
 
-from mcpvp.rl.env import ACTION_DIMS, BOTS, OBS_DIM, DuelEnv, HumanCfg, RewardCfg, bot_actions
+from mcpvp.rl.env import ACTION_DIMS, BOTS, OBS_DIM, DuelEnv, EdgeCfg, HumanCfg, RewardCfg, bot_actions
 from mcpvp.sim.duel import Rules
 
 N_ACT = len(ACTION_DIMS)
@@ -20,7 +20,7 @@ def _layout(n):
     return dict(obs=((n, 2, OBS_DIM), np.float32), act=((n, 2, N_ACT), np.int64), rew=((n, 2), np.float32),
                 done=((n,), np.bool_), winner=((n,), np.int8), length=((n,), np.int64),
                 hit=((n, 2), np.bool_), crit=((n, 2), np.bool_), sprint_hit=((n, 2), np.bool_),
-                swing=((n, 2), np.bool_), kind=((n,), np.int8))
+                swing=((n, 2), np.bool_), kind=((n,), np.int8), edge=((n,), np.int8))
 
 
 def _attach(names, n):
@@ -47,7 +47,9 @@ def _worker(conn, names, n_total, lo, hi, env_kw, seed):
             if cmd == "config":
                 env = DuelEnv(hi - lo, Rules(**arg["rules"]), RewardCfg(**env_kw["reward"]), seed=seed + arg["seed"],
                               start_dist=arg.get("start_dist"), yaw_noise=arg.get("yaw_noise", 180.0),
-                              max_latency=env_kw["max_latency"], human=HumanCfg(**env_kw["human"]))
+                              max_latency=env_kw["max_latency"], human=HumanCfg(**env_kw["human"]),
+                              edge=EdgeCfg(**env_kw["edge"]))
+                env.edge_on = A["edge"][sl]   # a view: the learner's later choices show up here
                 A["obs"][sl] = env.obs()
             elif cmd == "step":
                 act = A["act"][sl].copy()
@@ -66,12 +68,13 @@ def _worker(conn, names, n_total, lo, hi, env_kw, seed):
 
 
 class VecDuelEnv:
-    def __init__(self, n, workers, reward, max_latency, seed, human=None):
+    def __init__(self, n, workers, reward, max_latency, seed, human=None, edge=None):
         self.n = n
         self.shms = {k: shared_memory.SharedMemory(create=True, size=max(int(np.prod(s)) * np.dtype(d).itemsize, 1))
                      for k, (s, d) in _layout(n).items()}
         self.A = {k: np.ndarray(s, d, buffer=self.shms[k].buf) for k, (s, d) in _layout(n).items()}
         self.A["kind"][:] = -1
+        self.A["edge"][:] = 0
         names = {k: s.name for k, s in self.shms.items()}
         ctx = mp.get_context("spawn")   # the parent holds a CUDA context; fork would share it
         bounds = np.linspace(0, n, workers + 1).astype(int)
@@ -80,7 +83,7 @@ class VecDuelEnv:
             a, b = ctx.Pipe()
             p = ctx.Process(target=_worker, daemon=True,
                             args=(b, names, n, int(bounds[w]), int(bounds[w + 1]),
-                                  dict(reward=reward, max_latency=max_latency, human=human or {}), seed + 100003 * w))
+                                  dict(reward=reward, max_latency=max_latency, human=human or {}, edge=edge or {}), seed + 100003 * w))
             p.start()
             self.conns.append(a)
             self.procs.append(p)
@@ -97,6 +100,10 @@ class VecDuelEnv:
 
     def set_kinds(self, kind):
         self.A["kind"][:] = kind
+
+    def set_edge(self, mask):
+        """Per env: 0, EDGE_REACH or EDGE_RAW for the opponent, from its next fight on."""
+        self.A["edge"][:] = mask
 
     def obs(self):
         return self.A["obs"].copy()

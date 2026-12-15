@@ -18,7 +18,7 @@ YAW_BINS = np.array([-45, -20, -10, -5, -2, -0.5, 0, 0.5, 2, 5, 10, 20, 45], np.
 PITCH_BINS = np.array([-20, -8, -3, -1, 0, 1, 3, 8, 20], np.float32)
 # forward, strafe, jump, sprint, sneak, attack, use, yaw, pitch
 ACTION_DIMS = (3, 3, 2, 2, 2, 2, 2, len(YAW_BINS), len(PITCH_BINS))
-OBS_DIM = 44
+OBS_DIM = 47
 
 KEY_AXES = [0, 1, 2, 3]             # forward, strafe, jump, sprint
 KEY_REST = [1, 1, 0, 0]             # their values with no key held
@@ -34,6 +34,25 @@ class RewardCfg:
     damage: float = 1.0        # per full health bar of damage difference
     approach: float = 0.02     # per block closed while out of reach (potential based)
     aim: float = 0.002         # per tick, scaled by how centred the opponent is
+
+
+@dataclass
+class EdgeCfg:
+    """Unfair advantages for training-only sparring opponents (side 1), never the learner.
+
+    The learner keeps the normal rules and has to win on spacing and timing anyway.
+    """
+    share: float = 0.0           # share of non-learning opponents that get an edge
+    reach: tuple = (0.25, 1.5)   # extra attack reach in blocks, drawn per fight
+    # Chance a scripted opponent with an edge also loses the hand and eye limits. Snapshots
+    # never do: a policy trained with a hand plays worse without one.
+    raw_share: float = 0.5
+
+
+EDGE_REACH, EDGE_RAW = 1, 2   # values of DuelEnv.edge_on
+
+
+RUN_SCALE = 5.0   # hits in a row at which the combo-count observations saturate
 
 
 @dataclass
@@ -64,8 +83,14 @@ def wrap(a):
 
 class DuelEnv:
     def __init__(self, n: int, rules: Rules, reward: RewardCfg | None = None, seed: int = 0,
-                 start_dist=None, yaw_noise: float = 180.0, max_latency: int = 2, human: HumanCfg | None = None):
+                 start_dist=None, yaw_noise: float = 180.0, max_latency: int = 2, human: HumanCfg | None = None,
+                 edge: EdgeCfg | None = None):
         self.n, self.rules, self.rw, self.hm = n, rules, reward or RewardCfg(), human or HumanCfg()
+        self.edge = edge or EdgeCfg()
+        self.edge_on = np.zeros(n, np.int8)               # edge for side 1 from its next fight on
+        self.raw = np.zeros((n, 2), bool)                 # players without hand and eye limits
+        self.run = np.zeros((n, 2), np.int32)             # hits landed since last being hit
+        self.opp_run = np.zeros((n, 2), np.int32)         # hits taken since last landing one
         self.turn = np.zeros((n, 2, 2))                   # current yaw and pitch rate, degrees/tick
         self.click_wait = np.zeros((n, 2), np.int32)
         self.keys = np.zeros((n, 2, len(KEY_AXES)), np.int64)
@@ -92,7 +117,18 @@ class DuelEnv:
         self.sim.reset(mask, dist=d, lat=lat, yaw_noise=self.yaw_noise)
         self.hurt[mask] = 0
         self.opp_hurt[mask] = 0
+        self.run[mask] = 0
+        self.opp_run[mask] = 0
+        e = self.edge
+        on = self.edge_on[mask]
+        self.sim.reach[mask, 1] = self.rules.reach + np.where(on > 0, self.rng.uniform(*e.reach, k), 0.0)
+        self.raw[mask, 1] = on == EDGE_RAW
         self.reset_motor(mask)
+
+    def note_hits(self, gave, took):
+        """Count hits in a row for each player; `gave`/`took` are (N,2) bool for this tick."""
+        self.run = np.where(took, 0, self.run + gave)
+        self.opp_run = np.where(gave, 0, self.opp_run + took)
 
     def reset_motor(self, mask):
         """Hands at rest: no turn in progress, no keys held, ready to click."""
@@ -106,15 +142,16 @@ class DuelEnv:
         """Pass chosen actions (..., 9) through the hand model; returns DuelSim.step inputs."""
         h = self.hm
         want = np.stack([YAW_BINS[a[..., 7]], PITCH_BINS[a[..., 8]]], -1).astype(np.float64)
-        new = self.turn + h.mouse_lag * (want - self.turn)
+        raw = self.raw
+        new = self.turn + np.where(raw, 1.0, h.mouse_lag)[..., None] * (want - self.turn)
         jerk = np.abs(new - self.turn).sum(-1)
         self.turn = new
-        out = new * (1.0 + h.mouse_noise * self.rng.standard_normal(new.shape))
+        out = new * (1.0 + np.where(raw, 0.0, h.mouse_noise)[..., None] * self.rng.standard_normal(new.shape))
         click = (a[..., 5] == 1) & (self.click_wait == 0)
-        self.click_wait = np.where(click, self.rng.integers(h.click_gap[0], h.click_gap[1] + 1, click.shape),
-                                   np.maximum(self.click_wait - 1, 0))
+        gap = np.where(raw, 0, self.rng.integers(h.click_gap[0], h.click_gap[1] + 1, click.shape))
+        self.click_wait = np.where(click, gap, np.maximum(self.click_wait - 1, 0))
         # Fingers are not metronomes: a change of key state sometimes lands a tick late.
-        late = self.rng.random(a.shape[:-1] + (len(KEY_AXES) + 2,)) < h.key_jitter
+        late = (self.rng.random(a.shape[:-1] + (len(KEY_AXES) + 2,)) < h.key_jitter) & ~raw[..., None]
         keys = np.where(late[..., :-2], self.keys, a[..., KEY_AXES])
         sneak = np.where(late[..., -2], self.sneaking, a[..., 4] == 1)
         use = np.where(late[..., -1], self.blocking, a[..., 6] == 1)
@@ -127,7 +164,7 @@ class DuelEnv:
     def _seen(self, back=0):
         s = self.sim
         d = s.lat + s.lat[:, ::-1] + self.rules.entity_view_delay
-        idx = ((s.t[:, None] - 1 - d - back - self.hm.reaction) % HIST)[:, :, None]
+        idx = ((s.t[:, None] - 1 - d - back - np.where(self.raw, 0, self.hm.reaction)) % HIST)[:, :, None]
         take = lambda a: np.take_along_axis(a[:, ::-1], idx, 2)[:, :, 0]
         pos = np.take_along_axis(s.h_pos[:, ::-1], idx[..., None], 2)[:, :, 0]
         return pos, take(s.h_yaw), take(s.h_ground), take(s.h_block)
@@ -162,7 +199,7 @@ class DuelEnv:
         half = r.platform_half
         cols = [
             rf * POS_SCALE, rr * POS_SCALE, self.rel[..., 1] * 0.5, self.dist * POS_SCALE,
-            np.clip(self.dist - r.reach, -3, 3) / 3.0,
+            np.clip(self.dist - s.reach, -3, 3) / 3.0,
             np.sin(ye), np.cos(ye), np.clip(self.yaw_err / 30.0, -1, 1), np.clip(self.yaw_err / 5.0, -1, 1),
             np.clip(self.pitch_err / 30.0, -1, 1), np.clip(self.pitch_err / 5.0, -1, 1), s.pitch / 90.0,
             vf * VEL_SCALE, vr * VEL_SCALE, s.mot[..., 1] * VEL_SCALE,
@@ -177,6 +214,8 @@ class DuelEnv:
             np.full((self.n, 2), 1.0 if r.walls else 0.0),
             self.turn[..., 0] / YAW_BINS[-1], self.turn[..., 1] / PITCH_BINS[-1],
             self.click_wait / max(self.hm.click_gap[1], 1), self.sneaking,
+            # Appended last so older checkpoints load with zero weights on them.
+            s.fresh, np.minimum(self.run, RUN_SCALE) / RUN_SCALE, np.minimum(self.opp_run, RUN_SCALE) / RUN_SCALE,
         ]
         o = np.stack([np.asarray(c, np.float32) for c in cols], -1)
         assert o.shape[-1] == OBS_DIM
@@ -197,8 +236,9 @@ class DuelEnv:
             rew = rw.damage * (h - h[:, ::-1])
         self.hurt = np.where(ev["hit"][:, ::-1], HURT_TICKS, np.maximum(self.hurt - 1, 0))
         self.opp_hurt = np.where(ev["hit"], HURT_TICKS, np.maximum(self.opp_hurt - 1, 0))
+        self.note_hits(ev["hit"], ev["hit"][:, ::-1])
         self._geom()
-        far = self.prev_dist > self.rules.reach
+        far = self.prev_dist > s.reach
         rew = rew + rw.approach * np.where(far, np.clip(self.prev_dist - self.dist, -1, 1), 0.0)
         rew = rew + rw.aim * np.clip(1.0 - np.abs(self.yaw_err) / 30.0, 0, 1) - self.motor_cost
         # A player keeps the opponent on screen even out of reach, where pitch has no other effect.
@@ -242,7 +282,7 @@ def bot_actions(kind: str, env: DuelEnv, side: int, rng: np.random.Generator):
     a[:, 7], a[:, 8] = _bin(ye.astype(np.float32), YAW_BINS), _bin(pe.astype(np.float32), PITCH_BINS)
     a[:, 0] = 2
     a[:, 3] = 1
-    close = env.dist[:, side] < env.rules.reach + 0.5
+    close = env.dist[:, side] < env.sim.reach[:, side] + 0.5
     a[:, 5] = close & (rng.random(n) < 0.5)   # ~10 CPS with jitter
     if kind == "strafer":
         phase = ((env.sim.t // 12) + np.arange(n)) % 3

@@ -40,21 +40,23 @@ def test_relay_passes_bytes_untouched_and_records_play_packets(tmp_path):
 
     def serve():
         c, _ = upstream.accept()
+        while len(seen) < len(hello):   # a real server answers the login only after reading it
+            seen.extend(c.recv(4096))
         c.sendall(to_client)
         while chunk := c.recv(4096):
             seen.extend(chunk)
         c.close()
 
-    t = threading.Thread(target=serve)
-    t.start()
     probe = socket.socket()
     probe.bind(("127.0.0.1", 0))
     port = probe.getsockname()[1]
     probe.close()
-    rec = Recorder(port, upstream.getsockname()[1], str(tmp_path), host="127.0.0.1", meta=dict(kit="test"))
-    cl = socket.create_connection(("127.0.0.1", port))
     hello = _frame(0x00, varint(47) + string("localhost") + struct.pack(">H", port) + varint(2)) \
         + _frame(0x00, string("Tester"))
+    t = threading.Thread(target=serve)
+    t.start()
+    rec = Recorder(port, upstream.getsockname()[1], str(tmp_path), host="127.0.0.1", meta=dict(kit="test"))
+    cl = socket.create_connection(("127.0.0.1", port))
     cl.sendall(hello)
     got = bytearray()
     while len(got) < len(to_client):
@@ -70,7 +72,9 @@ def test_relay_passes_bytes_untouched_and_records_play_packets(tmp_path):
     assert bytes(got) == to_client and bytes(seen) == hello + play
     head, events = load(rec.path)
     assert head["name"] == "Tester" and head["kit"] == "test"
-    assert [(e["d"], e["id"]) for e in events if "d" in e] == [("s", 0x06), ("c", 0x0A), ("c", 0x04)]
+    # The two directions are relayed by separate threads, so only order within one is fixed.
+    ids = lambda d: [e["id"] for e in events if e.get("d") == d]
+    assert ids("s") == [0x06] and ids("c") == [0x0A, 0x04]
     move = next(e for e in events if e.get("id") == 0x04)
     assert struct.unpack(">ddd?", move["p"]) == (1.0, 4.0, 2.0, True)
     assert any(e.get("mark") == "round_start" for e in events)

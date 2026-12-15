@@ -153,9 +153,14 @@ class Recorder:
                 data = src.recv(RELAY_CHUNK)
                 if not data:
                     break
-                dst.sendall(data)           # the game never waits on the recorder
-                for pid, payload in stream.feed(data):
-                    self._packet(state, side, pid, payload)
+                # Parsed before forwarding: the other direction's reply to these bytes must find
+                # the login state (name, phase, compression) already updated. It costs microseconds.
+                try:
+                    for pid, payload in stream.feed(data):
+                        self._packet(state, side, pid, payload)
+                except Exception:           # a recorder fault must never break the game
+                    stream.feed = lambda _data: ()
+                dst.sendall(data)
         except OSError:
             pass
         finally:

@@ -88,6 +88,12 @@ class DuelSim:
         self.air_sprint = z(dt=bool)      # sprint flag baked into jumpMovementFactor
         self.sent_sprint = z(dt=bool)     # EntityPlayerSP.serverSprintState
         self.srv_sprint = z(dt=bool)      # server-side flag (cleared by a sprint hit)
+        # What the player can know of srv_sprint from their own inputs: true once a sprint
+        # start has been sent, false again after they land a hit without re-sprinting.
+        self.fresh = z(dt=bool)
+        # Per-player attack reach. Everyone has r.reach; training-only sparring opponents
+        # may be given more so the learner meets unfair fights. Never set for a live client.
+        self.reach = np.full((n, 2), self.r.reach, np.float64)
         self.sprint_toggle = z(dt=np.int32)
         self.jump_ticks = z(dt=np.int32)
         self.click_delay = z(dt=np.int32)  # leftClickCounter
@@ -166,7 +172,7 @@ class DuelSim:
         self.yaw[m, 1] = face + 180.0 + noise[:, 1]
         self.h_yaw[m] = self.yaw[m][:, :, None]
         self.pitch[m] = 0
-        for a in (self.sprint, self.air_sprint, self.sent_sprint, self.srv_sprint, self.using, self.collided_h,
+        for a in (self.sprint, self.air_sprint, self.sent_sprint, self.srv_sprint, self.fresh, self.using, self.collided_h,
                   self.h_fall, self.h_block, self.q_attack, self.q_vel_f):
             a[m] = False
         self.on_ground[m] = True
@@ -226,13 +232,13 @@ class DuelSim:
             self.aim_block = bh.reshape(shape)
             self.aim_cell, self.aim_side = cell.reshape(shape + (3,)), side.reshape(shape)
             self.aim_dist = np.where(bh, np.sqrt(((pt - e) ** 2).sum(-1)), REACH_BLOCK).reshape(shape)
-            hit = (tmax >= tmin) & (tmax >= 0) & (t_ent <= self.r.reach) & (t_ent < self.aim_dist)
+            hit = (tmax >= tmin) & (tmax >= 0) & (t_ent <= self.reach) & (t_ent < self.aim_dist)
             self.aim_block &= ~hit
             return hit, ~hit & ~self.aim_block
         with np.errstate(divide="ignore"):
             t_floor = np.where(d[..., 1] < 0, eye[..., 1] / -d[..., 1], np.inf)
         block = np.minimum(t_floor, REACH_BLOCK)
-        hit = (tmax >= tmin) & (tmax >= 0) & (t_ent <= self.r.reach) & (t_ent < block)
+        hit = (tmax >= tmin) & (tmax >= 0) & (t_ent <= self.reach) & (t_ent < block)
         return hit, (~hit) & (t_floor > REACH_BLOCK)
 
     def _place(self, want):
@@ -357,6 +363,7 @@ class DuelSim:
         chg = self.sprint != self.sent_sprint
         put(self.q_sprint, np.where(chg, np.where(self.sprint, 1, -1), 0).astype(np.int8))
         self.sent_sprint = self.sprint.copy()
+        self.fresh = np.where(chg, self.sprint, self.fresh & ~c_hit)
         put(self.h_pos, self.pos)
         for a, v in ((self.h_held, self.held), (self.h_yaw, self.yaw), (self.h_ground, self.on_ground), (self.h_fall, self.fall), (self.h_block, self.using)):
             put(a, v)

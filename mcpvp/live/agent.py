@@ -16,7 +16,7 @@ from mcpvp.live.protocol import Connection, varint
 from collections import deque
 
 from mcpvp.rl.env import HURT_TICKS, OBS_DIM, PITCH_BINS, YAW_BINS, DuelEnv, HumanCfg, RewardCfg
-from mcpvp.rl.model import Policy
+from mcpvp.rl.model import Policy, fit_obs
 from mcpvp.sim.duel import Rules
 
 TICK = 0.05
@@ -49,8 +49,7 @@ class LiveAgent:
             state = ck["model"] if "model" in ck else ck
             hidden = [state[k].shape[0] for k in state
                       if k.startswith("actor.") and k.endswith(".weight") and state[k].ndim == 2][:-1]
-            if state["actor.0.weight"].shape[1] != OBS_DIM:
-                raise ValueError(f"{checkpoint} was trained with a different observation layout than this code")
+            state, _ = fit_obs(state)
             self.policy = Policy(hidden)
             self.policy.load_state_dict(state)
             self.policy.eval()
@@ -91,6 +90,8 @@ class LiveAgent:
         s.health[0, 0] = self.health
         self.env.hurt[:] = 0
         self.env.opp_hurt[:] = 0
+        self.env.run[:] = 0
+        self.env.opp_run[:] = 0
         self.env.reset_motor(np.ones(s.n, bool))
         self.conn.send(0x06, struct.pack(">dddff?", x, y, z, yaw, pitch, False))
         self.last = None
@@ -124,6 +125,7 @@ class LiveAgent:
             hp = r.take("f")
             if hp < self.health:
                 self.env.hurt[0, 0] = HURT_TICKS
+                self.env.note_hits(np.array([[False, False]]), np.array([[True, False]]))
                 self.stats["own_hurt"] += 1
             self.health = hp
             self.sim.health[0, 0] = max(hp, 0.0)
@@ -182,6 +184,7 @@ class LiveAgent:
             eid, status = r.take("ib")
             if status == 2 and eid == self.opp:
                 self.env.opp_hurt[0, 0] = HURT_TICKS
+                self.env.note_hits(np.array([[True, False]]), np.array([[False, False]]))
                 self.stats["opp_hurt"] += 1
         elif pid == 0x1C:
             e = self._ent(r.varint())

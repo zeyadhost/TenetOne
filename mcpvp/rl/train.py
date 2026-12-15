@@ -12,8 +12,9 @@ import numpy as np
 import torch
 import yaml
 
-from mcpvp.rl.env import ACTION_DIMS, BOTS, OBS_DIM, DuelEnv, HumanCfg, RewardCfg, bot_actions
-from mcpvp.rl.model import Policy
+from mcpvp.rl.env import (ACTION_DIMS, BOTS, EDGE_RAW, EDGE_REACH, OBS_DIM, DuelEnv, EdgeCfg, HumanCfg,
+                          RewardCfg, bot_actions)
+from mcpvp.rl.model import Policy, fit_obs
 from mcpvp.rl.vec import VecDuelEnv
 from mcpvp.sim.duel import Rules
 
@@ -62,7 +63,7 @@ class Trainer:
         os.makedirs(os.path.join(self.dir, "pool"), exist_ok=True)
         self.resume()
         print(f"model size={cfg['hidden']} parameters={self.policy.n_params():,}", flush=True)
-        self.env = VecDuelEnv(cfg["n_envs"], cfg["workers"], cfg["reward"], cfg["max_latency"], cfg["seed"], cfg.get("human"))
+        self.env = VecDuelEnv(cfg["n_envs"], cfg["workers"], cfg["reward"], cfg["max_latency"], cfg["seed"], cfg.get("human"), cfg.get("edge"))
         self.env.configure(self.stage, 1000 * self.stage_i + self.it)
         self.opp_net = Policy(cfg["hidden"]).to(self.dev).eval()
 
@@ -88,15 +89,17 @@ class Trainer:
         if not ck:
             return
         s = torch.load(ck[-1], map_location=self.dev, weights_only=False)
-        self.policy.load_state_dict(s["model"])
-        self.opt.load_state_dict(s["opt"])
-        self.scaler.load_state_dict(s["scaler"])
+        state, widened = fit_obs(s["model"])
+        self.policy.load_state_dict(state)
+        if not widened:   # the saved optimizer moments have the old input width
+            self.opt.load_state_dict(s["opt"])
+            self.scaler.load_state_dict(s["scaler"])
         self.it, self.steps, self.stage_i = s["it"], s["steps"], s["stage"]
         self.elo, self.best_elo = s["elo"], s["best_elo"]
         for name in s["pool"]:
             f = os.path.join(self.dir, "pool", name + ".pt")
             if os.path.exists(f):
-                self.pool.append(dict(name=name, state=torch.load(f, map_location=self.dev)))
+                self.pool.append(dict(name=name, state=fit_obs(torch.load(f, map_location=self.dev))[0]))
         print(f"resumed {ck[-1]} it={self.it} steps={self.steps} stage={self.stage['name']}", flush=True)
 
     def snapshot(self):
@@ -138,6 +141,12 @@ class Trainer:
         for i, b in enumerate(BOTS):
             kind[groups.get(b, np.arange(0))] = i
         env.set_kinds(kind)   # workers drive the scripted opponents themselves
+        # Only opponents that are not learning from the fight may be given an unfair edge.
+        ec = EdgeCfg(**cfg.get("edge", {}))
+        edge = np.where(self.rng.random(n) < ec.share, EDGE_REACH, 0).astype(np.int8)
+        edge[(edge > 0) & (kind >= 0) & (self.rng.random(n) < ec.raw_share)] = EDGE_RAW
+        edge[mirror] = 0
+        env.set_edge(edge)
         valid = np.zeros((n, 2), bool)
         valid[:, 0] = True
         valid[mirror, 1] = True

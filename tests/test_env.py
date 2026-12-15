@@ -116,3 +116,28 @@ def test_key_changes_sometimes_land_a_tick_late():
     late = ~env.motor(_act(2000, a2=1))[2]          # jump pressed on this tick by everyone
     assert abs(late.mean() - env.hm.key_jitter) < 0.05
     assert env.motor(_act(2000, a2=1))[2].mean() > 0.9
+
+
+def test_edge_is_only_ever_the_opponents():
+    """Sparring edges go to side 1; the learner keeps normal reach and its hand limits."""
+    from mcpvp.rl.env import EDGE_RAW, EdgeCfg
+    env = DuelEnv(64, Rules(), seed=3, edge=EdgeCfg(reach=(1.0, 1.0)))
+    env.edge_on[:] = EDGE_RAW
+    env._reset(np.ones(64, bool))
+    assert (env.sim.reach[:, 0] == Rules().reach).all() and (env.sim.reach[:, 1] == Rules().reach + 1.0).all()
+    assert not env.raw[:, 0].any() and env.raw[:, 1].all()
+    env.edge_on[:] = 0
+    env._reset(np.ones(64, bool))
+    assert (env.sim.reach == Rules().reach).all() and not env.raw.any()
+
+
+def test_old_checkpoint_widens_without_changing_its_output():
+    import torch
+    from mcpvp.rl.env import OBS_DIM
+    from mcpvp.rl.model import Policy, fit_obs
+    old = Policy("small", obs_dim=OBS_DIM - 3)
+    state, widened = fit_obs(old.state_dict())
+    new = Policy("small")
+    new.load_state_dict(state)
+    x = torch.randn(8, OBS_DIM)
+    assert widened and torch.allclose(old.actor(x[:, :-3]), new.actor(x), atol=1e-6)

@@ -28,6 +28,23 @@ def mlp(i, hidden, o, out_gain):
     return nn.Sequential(*layers, last)
 
 
+def fit_obs(state, obs_dim=OBS_DIM):
+    """Widen a saved model's input layers to `obs_dim` with zero weights.
+
+    Observations are only ever appended, so an older checkpoint behaves exactly as it did
+    and can start using the new inputs when trained further. Returns (state, widened).
+    """
+    out, widened = dict(state), False
+    for k in ("actor.0.weight", "critic.0.weight"):
+        w = out[k]
+        if w.shape[1] > obs_dim:
+            raise ValueError("checkpoint expects more observations than this code provides")
+        if w.shape[1] < obs_dim:
+            out[k] = torch.cat([w, w.new_zeros(w.shape[0], obs_dim - w.shape[1])], 1)
+            widened = True
+    return out, widened
+
+
 class Policy(nn.Module):
     def __init__(self, hidden=(512, 512, 512), obs_dim=OBS_DIM, action_dims=ACTION_DIMS):
         super().__init__()
