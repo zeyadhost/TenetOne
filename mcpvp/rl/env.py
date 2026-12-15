@@ -367,10 +367,11 @@ def bot_actions(kind: str, env: DuelEnv, side: int, rng: np.random.Generator):
     if kind == "comboer":
         # Human-like close pressure measured from the owner's recordings: mostly forward, short
         # W-tap interruptions after landed hits, a strafe direction held for several ticks,
-        # and one-tick clicks separated by small irregular gaps. Any unfair reach/raw-hand edge
+        # and one-tick click attempts separated by small irregular gaps; the shared hand model
+        # turns those attempts into human-rate swings. Any unfair reach/raw-hand edge
         # comes from the shared training-only EdgeCfg, not from this bot itself.
         st = _comboer_state(env, side, rng)
-        close = env.dist[:, side] < env.sim.reach[:, side] + 0.6
+        close = env.dist[:, side] < env.sim.reach[:, side] + 0.2
         active = st["wt_len"] > 0
         a[:, 0] = np.where(active, 1, 2)
         st["wt_len"] = np.maximum(st["wt_len"] - 1, 0)
@@ -394,9 +395,9 @@ def bot_actions(kind: str, env: DuelEnv, side: int, rng: np.random.Generator):
         st["strafe_ticks"] = np.maximum(st["strafe_ticks"] - 1, 0)
 
         a[:, 5] = 0
-        can_click = close & (st["click_wait"] == 0)
+        can_click = close & (st["click_wait"] == 0) & (env.click_wait[:, side] == 0)
         a[can_click, 5] = 1
-        st["click_wait"][can_click] = rng.integers(2, 6, int(can_click.sum()))
+        st["click_wait"][can_click] = rng.integers(0, 3, int(can_click.sum()))
         st["click_wait"] = np.where(can_click, st["click_wait"], np.maximum(st["click_wait"] - 1, 0))
         a[:, 2] = close & (rng.random(n) < 0.005)
     if kind == "strafer":

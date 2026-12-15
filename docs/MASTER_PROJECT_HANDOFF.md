@@ -344,3 +344,26 @@ sha256 after download; the parent cannot see the child's disk.
 - Pre-change large checkpoint backup: `~/data/gate/L_pre_combo08_it1400.pt`, sha256 `a8e3cd87ea13e2b49df8434c2c8a613aaf513d3b24324d7127b9268dbcfb2a14` [measured].
 - Planned local `config_combo08.yaml`: identical to combo07 except `reward.swing: 0.01` and combo-stage opponents `{strafer: 0.05, rusher: 0.1, circler: 0.1, comboer: 0.15, mirror: 0.35, pool: 0.25}`. This is a deliberate combined experiment: faster valid clicking plus more realistic side pressure. If it regresses, restore from the backup and ablate the two changes separately [decision, not yet a result].
 - Training telemetry was immediately found insufficient because overall `cps` cannot distinguish more close contact from faster clicking while close. `DuelEnv`/worker/train metrics now expose `close_cps` (swings/s while within reach + 0.5), `close_share`, and `connect_rate` (client-raycast connections per swing). This is measurement-only and does not change rewards or dynamics [implemented; vector-env smoke passed, 90 tests passed].
+
+## 27. Human Click Baseline and Combo08 Reference (2026-12-15, receiving session)
+- Owner recording measurements: in the long boxing recording, swing bursts had median interval 2 ticks,
+  p10 1 tick and p90 4 ticks; active one-second windows had median 7.5 clicks, p90 10.5 and max 13.
+  While within 3.5 blocks the measured click rate was about 8.57/s. The short recording included a long
+  passive end-state, so its close-click average was lower (3.67/s) and is not a useful target by itself
+  [measured with `tools/an.py` plus `/tmp/analyze_human_clicks.py`; the latter is not a project tool yet].
+- Humancheck now reports close-range click rate, active-second click distribution and click-interval
+  percentiles, and gates `close_clicks_per_s` only to the broad human-possible 3-14/s range. Quick
+  64-env/300-tick reference, not a full gate run: it1425 had 2.32 overall clicks/s, 4.63 close clicks/s,
+  active-second median 2, and click-interval median 5 ticks; v9 had 2.20, 4.19, 2, and 7 ticks. This is
+  the precise form of the owner's "click faster" complaint [measured, small-sample diagnostic].
+- Combo07 final reference before combo08 (`L_pre_combo08_it1425.pt`, sha256
+  `513478db92fa22e7dbc84d57e6f1007e3a20863b7e35b657e0aae7fc5d84aee2`): vs `L_v9.pt` over 2,000 games,
+  open boxing 60.6% win / 37.1% loss / 2.4% draw; mixed combo 49.4% win / 48.3% loss / 2.2% draw.
+  Rusher control: 1.45 hits/s, median hit gap 11 ticks, 51% of gaps <=11 ticks, 37.8% body-close ticks,
+  yaw error median 10.3/p90 60. Circler control: 1.45 hits/s, opponent landed 6,766 hits over 256 games,
+  body-close 24.7%, yaw error median 6.6/p90 31.6 [measured].
+- Comboer click scheduling was corrected before use: input click attempts now wait 0-2 extra ticks after
+  the shared hand is ready, rather than being emitted without regard to the hand cooldown. In a direct
+  idle-target diagnostic it produces about 4.97 close swings/s with a 69.5% client-connect share. Against
+  v9 in 500 boxing games it still loses every game but lands 12.2 hits/game, so it is pressure rather than
+  a gate opponent [measured].

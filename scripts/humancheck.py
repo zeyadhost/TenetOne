@@ -23,6 +23,7 @@ SEED = 4242
 # metric: (low, high). Estimated from what a mouse-and-keyboard player can do at 20 ticks/s.
 LIMITS = {
     "clicks_per_s": (1.0, 14.0),
+    "close_clicks_per_s": (3.0, 14.0),       # measured owner boxing: about 8.6/s when close in the long recording
     "click_interval_cv": (0.15, None),          # a metronome has 0
     "same_interval_run_share": (None, 0.6),     # share of clicks in runs of 5+ identical gaps
     "turn_deg_per_tick_p99": (None, 45.0),
@@ -48,7 +49,9 @@ def measure(net, cfg, stage="combo", envs=512, ticks=1200, dev="cuda"):
     yaw0, d0 = s.yaw.copy(), np.zeros_like(s.yaw)
     last_click = np.full((envs, 2), -1)
     gaps, speed, accel = [], [], []
-    n = dict(ticks=0, clicks=0, far_clicks=0, rev=0, off=0, sneak=0, block=0, keys=0)
+    n = dict(ticks=0, clicks=0, close_ticks=0, close_clicks=0, far_clicks=0, rev=0, off=0, sneak=0, block=0, keys=0)
+    sec_click = np.zeros((envs, 2), np.int32)
+    active_seconds = []
     keys0, sn0, bl0 = env.keys.copy(), env.sneaking.copy(), env.blocking.copy()
     for t in range(ticks):
         obs = env.obs()
@@ -62,12 +65,19 @@ def measure(net, cfg, stage="combo", envs=512, ticks=1200, dev="cuda"):
         accel.append(np.abs((d - d0)[live]))
         n["rev"] += int(((np.sign(d) * np.sign(d0) < 0) & (np.abs(d) > 1) & (np.abs(d0) > 1) & live).sum())
         click = info["swing"] & live
+        close = dist <= s.reach + 0.5
         g = (t - last_click)[click & (last_click >= 0)]
         gaps.append(g[g < 40])
         last_click = np.where(click, t, last_click)
         last_click[done] = -1
         n["clicks"] += int(click.sum())
+        n["close_ticks"] += int((live & close).sum())
+        n["close_clicks"] += int((click & close).sum())
         n["far_clicks"] += int((click & (dist > s.reach + 0.5)).sum())
+        sec_click += click
+        if (t + 1) % 20 == 0:
+            active_seconds.extend(sec_click[sec_click > 0].tolist())
+            sec_click[:] = 0
         n["off"] += int(((np.abs(perr) > 20) & live).sum())
         n["sneak"] += int(((env.sneaking != sn0) & live).sum())
         n["block"] += int(((env.blocking != bl0) & live).sum())
@@ -83,8 +93,14 @@ def measure(net, cfg, stage="combo", envs=512, ticks=1200, dev="cuda"):
         if run >= 5:
             same[i - 4:i + 1] = True
     sec = n["ticks"] / TPS
+    active_seconds = np.array(active_seconds or [0], dtype=float)
     return {
         "clicks_per_s": n["clicks"] / sec,
+        "close_clicks_per_s": n["close_clicks"] / max(n["close_ticks"] / TPS, 1e-9),
+        "active_second_clicks_median": float(np.median(active_seconds)),
+        "active_second_clicks_p90": float(np.percentile(active_seconds, 90)),
+        "click_interval_median_ticks": float(np.median(gaps)),
+        "click_interval_p90_ticks": float(np.percentile(gaps, 90)),
         "click_interval_cv": float(gaps.std() / max(gaps.mean(), 1e-9)),
         "same_interval_run_share": float(same.mean()),
         "turn_deg_per_tick_p99": float(np.percentile(speed, 99)),
