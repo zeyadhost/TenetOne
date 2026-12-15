@@ -18,7 +18,7 @@ YAW_BINS = np.array([-45, -20, -10, -5, -2, -0.5, 0, 0.5, 2, 5, 10, 20, 45], np.
 PITCH_BINS = np.array([-20, -8, -3, -1, 0, 1, 3, 8, 20], np.float32)
 # forward, strafe, jump, sprint, sneak, attack, use, yaw, pitch
 ACTION_DIMS = (3, 3, 2, 2, 2, 2, 2, len(YAW_BINS), len(PITCH_BINS))
-OBS_DIM = 58
+OBS_DIM = 64
 MEM = 5  # ticks of the opponent's perceived motion kept in mind
 
 KEY_AXES = [0, 1, 2, 3]             # forward, strafe, jump, sprint
@@ -196,6 +196,15 @@ class DuelEnv:
         self.want_pitch = -np.degrees(np.arctan2(rel[..., 1] + 1.0 - 1.62, np.maximum(self.hdist, 1e-6)))
         self.yaw_err = wrap(self.want_yaw - s.yaw)
         self.pitch_err = self.want_pitch - s.pitch
+        # The eye pursues a moving target: where the opponent would be now if it kept the motion last
+        # seen. Built only from the delayed view, so it is wrong for as long as a reaction takes
+        # whenever the opponent changes direction.
+        lead = np.where(self.raw, 0, self.hm.reaction)[..., None]
+        self.lead_rel = rel + lead * np.clip(self.opp - self.opp_prev, -1.0, 1.0)
+        lh = np.hypot(self.lead_rel[..., 0], self.lead_rel[..., 2])
+        self.lead_dist = np.sqrt((self.lead_rel ** 2).sum(-1))
+        self.lead_yaw_err = wrap(np.degrees(np.arctan2(-self.lead_rel[..., 0], self.lead_rel[..., 2])) - s.yaw)
+        self.lead_pitch_err = -np.degrees(np.arctan2(self.lead_rel[..., 1] + 1.0 - 1.62, np.maximum(lh, 1e-6))) - s.pitch
 
     def _remember(self):
         """Once per tick after _geom: what the eye saw the opponent do joins the short memory a player
@@ -213,6 +222,7 @@ class DuelEnv:
 
         rf, rr = local(self.rel)
         vf, vr = local(s.mot)
+        lf, lr = local(self.lead_rel)
         ov = self.opp - self.opp_prev
         of, orr = local(ov)
         past = [c for k in (1, 2, 4) for c in (*local(self.ov_mem[:, :, k]), self.ov_mem[:, :, k, 1])]
@@ -240,6 +250,9 @@ class DuelEnv:
             # Appended last so older checkpoints load with zero weights on them.
             s.fresh, np.minimum(self.run, RUN_SCALE) / RUN_SCALE, np.minimum(self.opp_run, RUN_SCALE) / RUN_SCALE,
             *[c * VEL_SCALE for c in past], self.keys[..., 0] - 1.0, self.keys[..., 1] - 1.0,
+            lf * POS_SCALE, lr * POS_SCALE, np.clip(self.lead_dist - s.reach, -3, 3) / 3.0,
+            np.clip(self.lead_yaw_err / 30.0, -1, 1), np.clip(self.lead_yaw_err / 5.0, -1, 1),
+            np.clip(self.lead_pitch_err / 30.0, -1, 1),
         ]
         o = np.stack([np.asarray(c, np.float32) for c in cols], -1)
         assert o.shape[-1] == OBS_DIM

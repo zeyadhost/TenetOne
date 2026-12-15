@@ -61,6 +61,13 @@ def main():
                   "yaw", round(float(s.yaw[0, 0]), 2), "pitch", round(float(s.pitch[0, 0]), 2),
                   "gnd", int(s.on_ground[0, 0]), "t", round(time.time() % 3600, 2), file=trace, flush=True)
         ag.on_inputs = tick_trace
+        raw_send = ag.conn.send
+
+        def send(pid, payload=b""):
+            if pid not in (0x00, 0x03, 0x04, 0x05, 0x06, 0x0F):
+                print("send", hex(pid), payload.hex()[:40], "t", round(time.time() % 3600, 2), file=trace, flush=True)
+            raw_send(pid, payload)
+        ag.conn.send = send
     stop = threading.Event()
     th = threading.Thread(target=lambda: ag.run(stop=stop.is_set), daemon=True)
     th.start()

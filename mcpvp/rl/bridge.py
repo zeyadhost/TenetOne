@@ -50,6 +50,7 @@ class BridgeCfg:
     key_jitter: float = 0.0       # chance a key press or release lands one tick (50 ms) late
     jerk_cost: float = 0.0        # per degree/tick of change in turn rate
     key_cost: float = 0.0         # per movement, jump, sprint or sneak key changing state
+    slot_cost: float = 0.0        # per hotbar switch: nobody swaps items several times a second
 
 
 class BridgeEnv:
@@ -224,7 +225,8 @@ class BridgeEnv:
         chosen = np.stack([act[:, 0] - 1, act[:, 1] - 1, act[:, 2], act[:, 3], act[:, 4]], -1)
         late = rng.random(chosen.shape) < c.key_jitter
         keys = np.where(late, self.keys, chosen)
-        self.motor_cost = c.jerk_cost * jerk + c.key_cost * (keys != self.keys).sum(-1)
+        self.motor_cost = (c.jerk_cost * jerk + c.key_cost * (keys != self.keys).sum(-1)
+                           + c.slot_cost * (act[:, 9] != self.sim.held[:, 0]))
         self.keys = keys
         self.sneak = keys[:, 4] == 1
         return (keys[:, 0], keys[:, 1], keys[:, 2] == 1, keys[:, 3] == 1, self.sneak, act[:, 5] == 1,

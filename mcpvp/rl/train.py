@@ -93,7 +93,7 @@ class Trainer:
         s = torch.load(ck[-1], map_location=self.dev, weights_only=False)
         state, widened = fit_obs(s["model"])
         self.policy.load_state_dict(state)
-        if not widened:   # the saved optimizer moments have the old input width
+        if not widened and "opt" in s:   # the saved optimizer moments have the old input width
             self.opt.load_state_dict(s["opt"])
             self.scaler.load_state_dict(s["scaler"])
         self.it, self.steps, self.stage_i = s["it"], s["steps"], s["stage"]
