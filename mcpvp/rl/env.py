@@ -20,8 +20,8 @@ PITCH_BINS = np.array([-20, -8, -3, -1, 0, 1, 3, 8, 20], np.float32)
 ACTION_DIMS = (3, 3, 2, 2, 2, 2, 2, len(YAW_BINS), len(PITCH_BINS))
 OBS_DIM = 44
 
-KEY_AXES = [0, 1, 2, 3, 6]          # forward, strafe, jump, sprint, use
-KEY_REST = [1, 1, 0, 0, 0]          # their values with no key held
+KEY_AXES = [0, 1, 2, 3]             # forward, strafe, jump, sprint
+KEY_REST = [1, 1, 0, 0]             # their values with no key held
 
 POS_SCALE = 1.0 / 8.0
 VEL_SCALE = 3.0
@@ -49,8 +49,9 @@ class HumanCfg:
     click_gap: tuple = (1, 2)    # idle ticks after a click, drawn per click: 6.7 to 10 clicks/s
     reaction: int = 3            # extra ticks before the opponent's motion is perceived (150 ms)
     jerk_cost: float = 1.0e-4    # per degree/tick of change in turn rate
-    key_cost: float = 2.0e-3     # per movement, jump, sprint or use key changing state
+    key_cost: float = 2.0e-3     # per movement, jump or sprint key changing state
     sneak_cost: float = 1.0e-2   # per sneak press or release
+    block_cost: float = 1.0e-2   # per sword-block press or release (right mouse button)
 
 
 def wrap(a):
@@ -65,6 +66,7 @@ class DuelEnv:
         self.click_wait = np.zeros((n, 2), np.int32)
         self.keys = np.zeros((n, 2, len(KEY_AXES)), np.int64)
         self.sneaking = np.zeros((n, 2), bool)
+        self.blocking = np.zeros((n, 2), bool)           # right mouse button held
         self.motor_cost = np.zeros((n, 2))
         self.sim = DuelSim(n, rules, seed)
         self.rng = np.random.default_rng(seed + 1)
@@ -90,6 +92,7 @@ class DuelEnv:
         self.click_wait[mask] = 0
         self.keys[mask] = KEY_REST
         self.sneaking[mask] = False
+        self.blocking[mask] = False
 
     def motor(self, a):
         """Pass chosen actions (..., 9) through the hand model; returns DuelSim.step inputs."""
@@ -103,11 +106,11 @@ class DuelEnv:
         self.click_wait = np.where(click, self.rng.integers(h.click_gap[0], h.click_gap[1] + 1, click.shape),
                                    np.maximum(self.click_wait - 1, 0))
         keys = a[..., KEY_AXES]
-        sneak = a[..., 4] == 1
+        sneak, use = a[..., 4] == 1, a[..., 6] == 1
         self.motor_cost = (h.jerk_cost * jerk + h.key_cost * (keys != self.keys).sum(-1)
-                           + h.sneak_cost * (sneak != self.sneaking))
-        self.keys, self.sneaking = keys.copy(), sneak
-        return (a[..., 0] - 1, a[..., 1] - 1, a[..., 2] == 1, a[..., 3] == 1, sneak, click, a[..., 6] == 1,
+                           + h.sneak_cost * (sneak != self.sneaking) + h.block_cost * (use != self.blocking))
+        self.keys, self.sneaking, self.blocking = keys.copy(), sneak, use
+        return (a[..., 0] - 1, a[..., 1] - 1, a[..., 2] == 1, a[..., 3] == 1, sneak, click, use,
                 out[..., 0].astype(np.float32), out[..., 1].astype(np.float32))
 
     def _seen(self, back=0):
