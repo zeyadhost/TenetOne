@@ -84,6 +84,17 @@ def test_click_rate_is_capped_at_human_speed():
     assert cps <= 20.0 / (1 + env.hm.click_gap[0]) and cps >= 20.0 / (1 + env.hm.click_gap[1]) - 0.5
 
 
+def test_weighted_click_gaps_support_irregular_spam_clicking():
+    hm = HumanCfg(click_gap_weights=(0.82, 0.14, 0.03, 0.01), click_persist=0.0)
+    env = DuelEnv(512, Rules(walls=True), human=hm)
+    clicks = 0
+    for _ in range(400):
+        clicks += int(env.motor(_act(512, a5=1))[5].sum())
+    cps = clicks / (400 * 512 * 2) * 20.0
+    assert 15.5 < cps < 18.0
+    assert env.click_wait.max() <= 3
+
+
 def test_sneak_spam_and_jerky_aim_cost_reward():
     from mcpvp.rl.env import RewardCfg
     quiet = RewardCfg(approach=0.0, aim=0.0)

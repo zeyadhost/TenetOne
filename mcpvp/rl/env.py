@@ -88,6 +88,9 @@ class HumanCfg:
     # in bursts and cannot cut one off on the exact tick, so some swings land on air.
     click_persist: float = 0.0
     click_gap: tuple = (1, 2)    # idle ticks after a click, drawn per click: 6.7 to 10 clicks/s
+    # Optional weights for gaps of 0,1,2,... idle ticks. High jitter-clicking is mostly
+    # zero-tick gaps with irregular one-to-three-tick micro-pauses, not a fixed metronome.
+    click_gap_weights: tuple | None = None
     key_jitter: float = 0.25     # chance a key press or release lands one tick (50 ms) late
     reaction: int = 3            # extra ticks before the opponent's motion is perceived (150 ms)
     jerk_cost: float = 1.0e-4    # per degree/tick of change in turn rate
@@ -192,7 +195,13 @@ class DuelEnv:
         carry = self.burst & ~raw & (self.rng.random(ready.shape) < h.click_persist)
         click = ((a[..., 5] == 1) | carry) & ready
         self.burst = np.where(ready, click, self.burst)
-        gap = np.where(raw, 0, self.rng.integers(h.click_gap[0], h.click_gap[1] + 1, click.shape))
+        if h.click_gap_weights is not None:
+            weights = np.asarray(h.click_gap_weights, dtype=np.float64)
+            weights = weights / weights.sum()
+            gap = self.rng.choice(len(weights), size=click.shape, p=weights)
+        else:
+            gap = self.rng.integers(h.click_gap[0], h.click_gap[1] + 1, click.shape)
+        gap = np.where(raw, 0, gap)
         self.click_wait = np.where(click, gap, np.maximum(self.click_wait - 1, 0))
         # Fingers are not metronomes: a change of key state sometimes lands a tick late.
         late = (self.rng.random(a.shape[:-1] + (len(KEY_AXES) + 2,)) < h.key_jitter) & ~raw[..., None]
