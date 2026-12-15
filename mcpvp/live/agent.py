@@ -23,6 +23,9 @@ TICK = 0.05
 FAR = np.array([0.0, 0.0, 1000.0])   # parking spot for the unused second sim slot
 SETTLE_TICKS = 4     # on top of the reaction time: ticks to find the opponent after a teleport or spawn
 SCENE_JUMP = 2.0     # blocks: a teleport further than this is a new scene, not a correction
+DEATH_TICKS = 20               # EntityLivingBase.onDeathUpdate: the body is removed when deathTime reaches 20
+RESPAWN_BUTTON_TICKS = 20      # GuiGameOver: the respawn button is dead for its first 20 ticks
+RESPAWN_CLICK_TICKS = (6, 17)  # then the time a hand takes to click it, drawn per death
 JUMP_FP = 8 * 32     # an entity teleport further than this (1/32 block) is a command, not walking
 REST = (1, 1, 0, 0, 0, 0, 0, len(YAW_BINS) // 2, len(PITCH_BINS) // 2)   # no keys, no click, mouse still
 BRAND, LOCALE, VIEW_DISTANCE, SKIN_PARTS = "vanilla", "en_US", 12, 0x7F   # vanilla client defaults
@@ -73,6 +76,9 @@ class LiveAgent:
         self.conn = conn or Connection(host, port, name)
         self.eid = None
         self.spawned = False
+        self.respawn_in = 0
+        self.dead_ticks = 0
+        self.rng = np.random.default_rng()
         self.ents = {}          # eid -> dict(fx, fy, fz, tx.., pos, inc, yaw, ground, block)
         self.opp = None
         self.health = 20.0
@@ -176,8 +182,10 @@ class LiveAgent:
             self.sim.health[0, 0] = max(hp, 0.0)
             if hp <= 0:
                 self.stats["deaths"] += 1
-                self.spawned = False
-                self.conn.send(0x16, varint(0))   # respawn
+                if self.spawned and not self.respawn_in:
+                    # GuiGameOver enables its respawn button after 20 ticks; then a hand has to click it.
+                    self.respawn_in = RESPAWN_BUTTON_TICKS + int(self.rng.integers(*RESPAWN_CLICK_TICKS))
+                    self.dead_ticks = 0
         elif pid == 0x08:
             x, y, z, yaw, pitch, flags = r.take("dddffb")
             w = self._world(self.sim.pos[0, 0])
@@ -299,6 +307,18 @@ class LiveAgent:
         if not self.spawned or self.eid is None:
             self._interpolate()
             return
+        if self.respawn_in > 0:
+            self.respawn_in -= 1
+            if self.respawn_in == 0:
+                self.spawned = False              # the next position is a new player entity
+                self.conn.send(0x16, varint(0))   # respawn
+                self._interpolate()
+                return
+            self.dead_ticks += 1
+            if self.dead_ticks > DEATH_TICKS:
+                # EntityLivingBase.onDeathUpdate removes the body; a removed entity is not ticked and sends nothing.
+                self._interpolate()
+                return
         env, s, st = self.env, self.sim, self.stats
         e = self.ents.get(self.opp)
         if e:
@@ -317,7 +337,7 @@ class LiveAgent:
         with torch.no_grad():
             a = self.policy.act(torch.from_numpy(env.obs()[0, :1]))[0][0].numpy()
         act = np.zeros((1, 2, 9), np.int64)
-        if e is None or self.settle > 0:
+        if e is None or self.settle > 0 or self.respawn_in > 0:   # isMovementBlocked: a dead body takes no input
             a = REST   # nobody to fight, or still finding them: hands off
         self.settle = max(self.settle - 1, 0)
         act[0, 0] = a

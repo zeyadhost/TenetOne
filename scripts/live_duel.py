@@ -283,7 +283,7 @@ def main():
         m, cur = srv.wait_for(r"(Agent[AB]) was slain by (Agent[AB])", cur, ROUND_SECONDS)
         results.append(dict(round=rnd, winner=m.group(2) if m else None, seconds=round(time.time() - t0, 1)))
         print(results[-1], flush=True)
-        time.sleep(2.0)   # let the loser respawn
+        time.sleep(3.0)   # let the loser respawn
     stop.set()
     stats = dict(out.get(timeout=20) for _ in names)
     for p in procs:
