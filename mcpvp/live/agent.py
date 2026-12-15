@@ -43,6 +43,8 @@ class _LiveEnv(DuelEnv):
         z = lambda v, dt: np.tile(np.array([[v, 0]], dt), (self.n, 1))
         return pos, z(o["yaw"], np.float32), z(o["ground"], bool), z(o["block"], bool)
 
+CLOCK_HOLD, CLOCK_BACK = 384, 128     # ticks; CLOCK_BACK is a multiple of the simulator's history ring
+
 
 class LiveAgent:
     def __init__(self, host, port, name, checkpoint, arena=(0.0, 4.0, 0.0), rules=None, seed=0, log=None,
@@ -366,7 +368,11 @@ class LiveAgent:
         env.live = self.seen[max(len(self.seen) - 1 - env.hm.reaction, 0)]   # the policy perceives it late
         s.seen_override[0, 1] = s.pos[0, 0]
         s.done[:] = False
-        s.t[:] = np.minimum(s.t, self.rules.max_ticks - 1)
+        # The policy reads the round clock but only ever trained on fights of about 20 s, and plays
+        # worse the later it reads. A live round has no time limit, so the clock is held early.
+        # Stepping back by whole ring lengths leaves every history index where it was.
+        if s.t[0] >= CLOCK_HOLD:
+            s.t[:] -= CLOCK_BACK
         env.hurt = np.maximum(env.hurt, 0)
         env._geom()
         env._remember()

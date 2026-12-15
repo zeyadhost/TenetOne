@@ -37,6 +37,9 @@ class RewardCfg:
     aim: float = 0.002         # per tick, scaled by how centred the opponent is
     hit: float = 0.05          # per hit of difference when damage is off (boxing, sumo)
     combo: float = 0.0         # per landed hit, times hits already in the run (capped at COMBO_CAP)
+    # Per swing with the opponent within SWING_NEAR of reach. One timed click per hit wins in the
+    # simulator but misses on a real server's timing; people click in fast bursts in a fight.
+    swing: float = 0.0
 
 
 @dataclass
@@ -55,6 +58,7 @@ class EdgeCfg:
 EDGE_REACH, EDGE_RAW = 1, 2   # values of DuelEnv.edge_on
 
 
+SWING_NEAR = 1.0  # blocks past reach where a swing still counts as part of the fight
 COMBO_CAP = 4     # run length past which a further hit earns no larger combo bonus
 RUN_SCALE = 5.0   # hits in a row at which the combo-count observations saturate
 
@@ -280,6 +284,8 @@ class DuelEnv:
         self._geom()
         self._remember()
         far = self.prev_dist > s.reach
+        if rw.swing:
+            rew = rew + rw.swing * (ev["swing"] & (self.prev_dist < s.reach + SWING_NEAR))
         rew = rew + rw.approach * np.where(far, np.clip(self.prev_dist - self.dist, -1, 1), 0.0)
         rew = rew + rw.aim * np.clip(1.0 - np.abs(self.yaw_err) / 30.0, 0, 1) - self.motor_cost
         # A player keeps the opponent on screen even out of reach, where pitch has no other effect.
@@ -304,7 +310,7 @@ class DuelEnv:
 # --------------------------------------------------------------------------- bots
 # Scripted opponents: curriculum targets and fixed yardsticks for evaluation only.
 # They never produce training labels and are not part of the learned policy.
-BOTS = ("idle", "chaser", "strafer")
+BOTS = ("idle", "chaser", "strafer", "rusher", "circler")
 
 
 def _bin(target, bins):
@@ -324,7 +330,11 @@ def bot_actions(kind: str, env: DuelEnv, side: int, rng: np.random.Generator):
     a[:, 0] = 2
     a[:, 3] = 1
     close = env.dist[:, side] < env.sim.reach[:, side] + 0.5
-    a[:, 5] = close & (rng.random(n) < 0.5)   # ~10 CPS with jitter
+    # rusher: sprints in and never swings, like a player testing whether he gets comboed.
+    a[:, 5] = close & (rng.random(n) < 0.5) & (kind != "rusher")   # ~10 CPS with jitter
+    if kind in ("rusher", "circler"):
+        # Holds one strafe key for 1.5 s at a time, so it comes in from the side and around.
+        a[:, 1] = np.where(env.dist[:, side] < 6.0, ((env.sim.t // 30) + np.arange(n)) % 3, 1)
     if kind == "strafer":
         phase = ((env.sim.t // 12) + np.arange(n)) % 3
         a[:, 1] = np.where(close, phase, 1)

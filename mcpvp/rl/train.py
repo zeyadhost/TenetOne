@@ -97,7 +97,7 @@ class Trainer:
             self.opt.load_state_dict(s["opt"])
             self.scaler.load_state_dict(s["scaler"])
         self.it, self.steps, self.stage_i = s["it"], s["steps"], s["stage"]
-        self.elo, self.best_elo = s["elo"], s["best_elo"]
+        self.elo, self.best_elo = {**self.elo, **s["elo"]}, s["best_elo"]
         for name in s["pool"]:
             f = os.path.join(self.dir, "pool", name + ".pt")
             if os.path.exists(f):
