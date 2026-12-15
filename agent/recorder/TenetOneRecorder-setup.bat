@@ -14,6 +14,10 @@ echo.
 echo Add this argument without deleting -Xmx:
 echo   -javaagent:%DEST%\tenetone-recorder-agent.jar
 echo.
+echo This exact argument has been copied to your clipboard.
+echo -javaagent:%DEST%\tenetone-recorder-agent.jar| clip
+echo Paste it into Custom JVM Arguments. Do not paste it into Java Path.
+echo.
 echo Then start Minecraft. The recorder window appears and records automatically when you join a server.
 echo Output folder: %OUT%
 echo.
