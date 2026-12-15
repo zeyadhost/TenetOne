@@ -175,3 +175,49 @@ def test_boxing_round_ends_at_hit_target_without_damage():
         assert (info["hits"][fresh, 0] == 3).all() and (info["winner"][fresh] == 0).all()
         seen |= done
     assert seen.mean() > 0.9
+
+
+def test_swing_reward_pays_only_client_side_entity_connections():
+    import types
+    from mcpvp.rl.env import RewardCfg
+    free = HumanCfg(mouse_lag=1.0, mouse_noise=0.0, click_gap=(0, 0), click_persist=0.0,
+                    key_jitter=0.0, reaction=0, jerk_cost=0.0, key_cost=0.0,
+                    sneak_cost=0.0, block_cost=0.0, gaze_cost=0.0)
+    rw = RewardCfg(win=0.0, damage=0.0, approach=0.0, aim=0.0, hit=0.0, combo=0.0, swing=0.1)
+    env = DuelEnv(1, Rules(open=True, damage_enabled=False, max_ticks=100), rw,
+                  start_dist=(8.0, 8.0), yaw_noise=0.0, max_latency=0, human=free)
+    hit = np.zeros((1, 2), bool)
+
+    def raycast(self, sneak):
+        return hit.copy(), np.zeros((1, 2), bool)
+
+    env.sim._raycast = types.MethodType(raycast, env.sim)
+    act = _act(1, a5=1)
+    hit[:, 0] = False
+    miss_rew = env.step(act)[0][0, 0]
+    hit[:, 0] = True
+    hit_rew = env.step(act)[0][0, 0]
+    assert miss_rew == 0.0 and hit_rew == 0.1
+
+
+def test_comboer_uses_persistent_wtaps_and_strafes():
+    assert "comboer" in BOTS
+    env = DuelEnv(16, Rules(open=True, damage_enabled=False, hits_to_win=99), seed=11)
+    rng = np.random.default_rng(0)
+    seen_forward_neutral = False
+    seen_strafe = np.zeros(3, bool)
+    durations = []
+    last = None
+    run = 0
+    for _ in range(160):
+        a = bot_actions("comboer", env, 1, rng)
+        assert a.shape == (16, 9) and (a[:, 0] >= 0).all() and (a[:, 0] <= 2).all()
+        seen_forward_neutral |= bool((a[:, 0] == 1).any())
+        for v in (0, 1, 2):
+            seen_strafe[v] |= bool((a[:, 1] == v).any())
+        cur = tuple(np.bincount(a[:, 1], minlength=3).argsort()[-2:][::-1])
+        run = run + 1 if cur == last else 1
+        durations.append(run)
+        last = cur
+        env.step(np.stack([bot_actions("idle", env, 0, rng), a], 1))
+    assert seen_forward_neutral and seen_strafe[0] and seen_strafe[2] and max(durations) >= 3

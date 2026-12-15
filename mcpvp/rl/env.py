@@ -37,8 +37,10 @@ class RewardCfg:
     aim: float = 0.002         # per tick, scaled by how centred the opponent is
     hit: float = 0.05          # per hit of difference when damage is off (boxing, sumo)
     combo: float = 0.0         # per landed hit, times hits already in the run (capped at COMBO_CAP)
-    # Per swing with the opponent within SWING_NEAR of reach. One timed click per hit wins in the
-    # simulator but misses on a real server's timing; people click in fast bursts in a fight.
+    # Per swing whose client-side raycast connects. One timed click per hit wins in the
+    # simulator but looks nothing like a person in a fight; people keep clicking through
+    # hurt immunity and small timing errors. Air misses are not paid for here: they already
+    # cost the 10-tick Minecraft miss delay.
     swing: float = 0.0
 
 
@@ -58,7 +60,6 @@ class EdgeCfg:
 EDGE_REACH, EDGE_RAW = 1, 2   # values of DuelEnv.edge_on
 
 
-SWING_NEAR = 1.0  # blocks past reach where a swing still counts as part of the fight
 COMBO_CAP = 4     # run length past which a further hit earns no larger combo bonus
 RUN_SCALE = 5.0   # hits in a row at which the combo-count observations saturate
 
@@ -285,7 +286,7 @@ class DuelEnv:
         self._remember()
         far = self.prev_dist > s.reach
         if rw.swing:
-            rew = rew + rw.swing * (ev["swing"] & (self.prev_dist < s.reach + SWING_NEAR))
+            rew = rew + rw.swing * ev["c_hit"]
         rew = rew + rw.approach * np.where(far, np.clip(self.prev_dist - self.dist, -1, 1), 0.0)
         rew = rew + rw.aim * np.clip(1.0 - np.abs(self.yaw_err) / 30.0, 0, 1) - self.motor_cost
         # A player keeps the opponent on screen even out of reach, where pitch has no other effect.
@@ -310,11 +311,38 @@ class DuelEnv:
 # --------------------------------------------------------------------------- bots
 # Scripted opponents: curriculum targets and fixed yardsticks for evaluation only.
 # They never produce training labels and are not part of the learned policy.
-BOTS = ("idle", "chaser", "strafer", "rusher", "circler")
+BOTS = ("idle", "chaser", "strafer", "rusher", "circler", "comboer")
 
 
 def _bin(target, bins):
     return np.abs(bins[None, :] - target[:, None]).argmin(1)
+
+
+def _comboer_state(env: DuelEnv, side: int, rng: np.random.Generator):
+    """Persistent movement/click state for the comboer bot.
+
+    The other scripted bots are memoryless. Human close combat is not: W-taps are two- or
+    three-tick interruptions in forward pressure, and a strafe direction is held long enough
+    to force the opponent to keep turning. State resets whenever the simulator starts a new fight.
+    """
+    allst = getattr(env, "_comboer_state", None)
+    if allst is None or side not in allst or allst[side]["wt_len"].shape[0] != env.n:
+        if allst is None:
+            allst = {}
+            env._comboer_state = allst
+        allst[side] = dict(wt_len=np.zeros(env.n, np.int64), wt_cool=np.zeros(env.n, np.int64),
+                           strafe_dir=np.ones(env.n, np.int64), strafe_ticks=np.zeros(env.n, np.int64),
+                           click_wait=np.zeros(env.n, np.int64), prev_t=np.full(env.n, 10**9, np.int64))
+    st = allst[side]
+    new = env.sim.t < st["prev_t"]
+    if new.any():
+        st["wt_len"][new] = 0
+        st["wt_cool"][new] = rng.integers(4, 14, new.sum())
+        st["strafe_dir"][new] = 1
+        st["strafe_ticks"][new] = 0
+        st["click_wait"][new] = rng.integers(0, 5, new.sum())
+    st["prev_t"] = env.sim.t.copy()
+    return st
 
 
 def bot_actions(kind: str, env: DuelEnv, side: int, rng: np.random.Generator):
@@ -335,6 +363,41 @@ def bot_actions(kind: str, env: DuelEnv, side: int, rng: np.random.Generator):
     if kind in ("rusher", "circler"):
         # Holds one strafe key for 1.5 s at a time, so it comes in from the side and around.
         a[:, 1] = np.where(env.dist[:, side] < 6.0, ((env.sim.t // 30) + np.arange(n)) % 3, 1)
+    if kind == "comboer":
+        # Human-like close pressure measured from the owner's recordings: mostly forward, short
+        # W-tap interruptions after landed hits, a strafe direction held for several ticks,
+        # and one-tick clicks separated by small irregular gaps. Any unfair reach/raw-hand edge
+        # comes from the shared training-only EdgeCfg, not from this bot itself.
+        st = _comboer_state(env, side, rng)
+        close = env.dist[:, side] < env.sim.reach[:, side] + 0.6
+        active = st["wt_len"] > 0
+        a[:, 0] = np.where(active, 1, 2)
+        st["wt_len"] = np.maximum(st["wt_len"] - 1, 0)
+        landed = env.sim.ev.get("hit", np.zeros((n, 2), bool))[:, side]
+        start = close & ~active & (st["wt_cool"] == 0) & (landed | (rng.random(n) < 0.005))
+        st["wt_len"][start] = rng.integers(2, 5, int(start.sum()))
+        st["wt_cool"][start] = st["wt_len"][start] + rng.integers(8, 18, int(start.sum()))
+        st["wt_cool"] = np.where(~active & ~start, np.maximum(st["wt_cool"] - 1, 0), st["wt_cool"])
+
+        pick = st["strafe_ticks"] == 0
+        if pick.any():
+            near = env.dist[:, side] < 6.0
+            u = rng.random(int(pick.sum()))
+            # Close: bias toward circling right, as in the recordings. Far: mostly straight pressure.
+            near_dir = np.where(u < 0.65, 2, np.where(u < 0.95, 0, 1))
+            far_dir = np.where(u < 0.35, 2, np.where(u < 0.55, 0, 1))
+            st["strafe_dir"][pick] = np.where(near[pick], near_dir, far_dir)
+            st["strafe_ticks"][pick] = np.where(near[pick], rng.integers(4, 19, int(pick.sum())),
+                                                rng.integers(10, 31, int(pick.sum())))
+        a[:, 1] = st["strafe_dir"]
+        st["strafe_ticks"] = np.maximum(st["strafe_ticks"] - 1, 0)
+
+        a[:, 5] = 0
+        can_click = close & (st["click_wait"] == 0)
+        a[can_click, 5] = 1
+        st["click_wait"][can_click] = rng.integers(2, 6, int(can_click.sum()))
+        st["click_wait"] = np.where(can_click, st["click_wait"], np.maximum(st["click_wait"] - 1, 0))
+        a[:, 2] = close & (rng.random(n) < 0.005)
     if kind == "strafer":
         phase = ((env.sim.t // 12) + np.arange(n)) % 3
         a[:, 1] = np.where(close, phase, 1)
