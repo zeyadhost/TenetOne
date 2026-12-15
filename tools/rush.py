@@ -17,4 +17,4 @@ for t in range(600):
     hits+=info['hit'].sum(0)
     g=t-last[h]; gaps+=list(g[last[h]>=0]); last[h]=t; hd+=list(d0[h]); 
     if t>40: ae+=list(ye); close+=(d0<1.5).sum(); tot+=N
-gaps=np.array(gaps); print(sys.argv[1],kind,'hits/s per game',round(hits[0]/N/30,2),'opp hits',hits[1],'gap ticks median',np.median(gaps),'share<=11',round((gaps<=11).mean(),2),'hit dist median',round(np.median(hd),2),'p10',round(np.percentile(hd,10),2),'body-close share',round(close/tot,3),'yaw err median',round(np.median(ae),1),'p90',round(np.percentile(ae,90),1))
+gaps=np.array(gaps); print(sys.argv[1],kind,'hits/s per game',round(hits[0]/N/30,2),'opp hits',hits[1],'gap ticks median',np.median(gaps),'share<=11',round((gaps<=11).mean(),2),'p90',round(np.percentile(gaps,90),1),'share>20',round((gaps>20).mean(),3),'hit dist median',round(np.median(hd),2),'p10',round(np.percentile(hd,10),2),'body-close share',round(close/tot,3),'yaw err median',round(np.median(ae),1),'p90',round(np.percentile(ae,90),1))
