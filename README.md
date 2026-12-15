@@ -59,6 +59,14 @@ Policy vs policy, with the server started and refereed for you (needs the vanill
 .venv/bin/python scripts/live_duel.py --a runs/duel/best.pt --b runs/duel/pool/snap_0000025.pt --rounds 10
 ```
 
+Quickest way to fight it yourself (starts the server, builds the arena, kits both players):
+
+```
+python scripts/play.py --checkpoint runs/duel/best.pt
+```
+
+then join `localhost` from a 1.8.9 client. To use a server you run yourself instead:
+
 Against a human: run an offline-mode 1.8.9 server on flat ground, join it with a 1.8.9
 client, then
 
