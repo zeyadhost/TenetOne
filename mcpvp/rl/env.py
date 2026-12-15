@@ -50,6 +50,8 @@ class RewardCfg:
     swing: float = 0.0
     hitmove: float = 0.0        # per tick, scaled by closeness to the measured post-hit forward-recovery curve
     chain: float = 0.0          # per landed hit, scaled down as the gap since the previous hit grows
+    # Deprecated no-op kept so checkpoints whose stored configs predate hitmove still load.
+    wtap: float = 0.0
 
 
 @dataclass
