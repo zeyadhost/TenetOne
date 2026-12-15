@@ -221,15 +221,18 @@ class BridgeTrainer:
             env = BridgeEnv(ev["n_envs"], BridgeCfg(**c), seed=ev["seed"] + gap)
             res = np.full(env.n, -1)
             placed = np.zeros(env.n)
-            for _ in range(c["max_ticks"] + 1):
+            took = np.zeros(env.n)
+            for t in range(c["max_ticks"] + 1):
                 _, d, info = env.step(self.infer(env.obs(), greedy=True)[0])
                 first = d & (res == -1)
                 res[first] = np.where(info["success"][first], 1, np.where(info["fell"][first], 2, 0))
                 placed[first] = info["placed"][first]
+                took[first] = t + 1
                 if (res != -1).all():
                     break
             out[gap] = dict(success=float((res == 1).mean()), fell=float((res == 2).mean()),
-                            placed=float(placed.mean()))
+                            placed=float(placed.mean()),
+                            ticks=float(took[res == 1].mean()) if (res == 1).any() else 0.0)
         return out
 
     def run(self):
@@ -254,7 +257,7 @@ class BridgeTrainer:
                                for k in ("it", "steps", "stage", "sps", "success", "fell", "placed", "front", "ent", "kl")),
                       flush=True)
                 if "eval" in m:
-                    print("  eval", {g: (round(v["success"], 3), round(v["fell"], 3)) for g, v in m["eval"].items()},
+                    print("  eval", {g: (round(v["success"], 3), round(v["fell"], 3), round(v["ticks"])) for g, v in m["eval"].items()},
                           m.get("promoted_to", ""), flush=True)
         self.save()
         self.env.close()
