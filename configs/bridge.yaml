@@ -31,3 +31,7 @@ stages:
   # that the faster styles pay off.
   - name: far
     env: {gap: [6, 15], edge_start: 0.1, partial_start: 0.3, tick: -0.002}
+    promote: {gap: 15, success: 0.97}
+  # Time now costs as much as a crossing is worth (a 15-gap at walking pace is ~90 ticks), so only a quicker style gains.
+  - name: fast
+    env: {gap: [6, 15], edge_start: 0.1, partial_start: 0.3, tick: -0.008}
