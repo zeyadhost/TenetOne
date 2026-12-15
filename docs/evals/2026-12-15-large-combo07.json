@@ -1,0 +1,152 @@
+{
+ "generated": "2026-12-15",
+ "note": "Unvalidated combo07 training snapshots. Match rows are 2,000 simulator games each; rush rows are 256 parallel open-boxing games for 600 ticks against scripted opponents.",
+ "matches": {
+  "it1350_vs_v9_combo": {
+   "games": 2000,
+   "win": 0.487,
+   "loss": 0.482,
+   "draw": 0.031,
+   "a": {
+    "combo_len": 1.31,
+    "combo_share": 0.102,
+    "longest": 6,
+    "hits_per_game": 11.6
+   },
+   "b": {
+    "combo_len": 1.25,
+    "combo_share": 0.07,
+    "longest": 6,
+    "hits_per_game": 11.1
+   }
+  },
+  "it1350_vs_v9_boxing": {
+   "games": 2000,
+   "win": 0.595,
+   "loss": 0.373,
+   "draw": 0.032,
+   "a": {
+    "combo_len": 1.28,
+    "combo_share": 0.075,
+    "longest": 8,
+    "hits_per_game": 24.2
+   },
+   "b": {
+    "combo_len": 1.24,
+    "combo_share": 0.052,
+    "longest": 6,
+    "hits_per_game": 23.5
+   }
+  },
+  "it1375_vs_v9_combo": {
+   "games": 2000,
+   "win": 0.46,
+   "loss": 0.517,
+   "draw": 0.023,
+   "a": {
+    "combo_len": 1.3,
+    "combo_share": 0.099,
+    "longest": 5,
+    "hits_per_game": 11.5
+   },
+   "b": {
+    "combo_len": 1.25,
+    "combo_share": 0.063,
+    "longest": 5,
+    "hits_per_game": 11.0
+   }
+  },
+  "it1375_vs_v9_boxing": {
+   "games": 2000,
+   "win": 0.632,
+   "loss": 0.338,
+   "draw": 0.029,
+   "a": {
+    "combo_len": 1.29,
+    "combo_share": 0.078,
+    "longest": 8,
+    "hits_per_game": 24.3
+   },
+   "b": {
+    "combo_len": 1.23,
+    "combo_share": 0.05,
+    "longest": 7,
+    "hits_per_game": 23.3
+   }
+  }
+ },
+ "rush": {
+  "v9_rusher": {
+   "raw": "/home/ubuntu/data/gate/L_v9.pt rusher hits/s per game 1.2 opp hits 0.0 gap ticks median 13.0 share<=11 0.35 hit dist median 2.29 p10 1.01 body-close share 0.248 yaw err median 11.4 p90 69.2",
+   "hits_per_s": 1.2,
+   "opp_hits": 0.0,
+   "gap_median_ticks": 13.0,
+   "gap_le11_share": 0.35,
+   "hit_dist_median": 2.29,
+   "hit_dist_p10": 1.01,
+   "body_close_share": 0.248,
+   "yaw_err_median": 11.4,
+   "yaw_err_p90": 69.2
+  },
+  "it1250_rusher": {
+   "raw": "runs/cand_large_it1250.pt rusher hits/s per game 1.35 opp hits 0.0 gap ticks median 12.0 share<=11 0.47 hit dist median 1.85 p10 0.85 body-close share 0.372 yaw err median 11.3 p90 74.1",
+   "hits_per_s": 1.35,
+   "opp_hits": 0.0,
+   "gap_median_ticks": 12.0,
+   "gap_le11_share": 0.47,
+   "hit_dist_median": 1.85,
+   "hit_dist_p10": 0.85,
+   "body_close_share": 0.372,
+   "yaw_err_median": 11.3,
+   "yaw_err_p90": 74.1
+  },
+  "it1350_rusher": {
+   "raw": "runs/large_v4/ckpt_0001350.pt rusher hits/s per game 1.44 opp hits 0.0 gap ticks median 12.0 share<=11 0.47 hit dist median 1.77 p10 0.78 body-close share 0.43 yaw err median 11.4 p90 85.9",
+   "hits_per_s": 1.44,
+   "opp_hits": 0.0,
+   "gap_median_ticks": 12.0,
+   "gap_le11_share": 0.47,
+   "hit_dist_median": 1.77,
+   "hit_dist_p10": 0.78,
+   "body_close_share": 0.43,
+   "yaw_err_median": 11.4,
+   "yaw_err_p90": 85.9
+  },
+  "it1375_rusher": {
+   "raw": "runs/large_v4/ckpt_0001375.pt rusher hits/s per game 1.43 opp hits 0.0 gap ticks median 11.0 share<=11 0.5 hit dist median 1.83 p10 0.84 body-close share 0.379 yaw err median 11.5 p90 73.7",
+   "hits_per_s": 1.43,
+   "opp_hits": 0.0,
+   "gap_median_ticks": 11.0,
+   "gap_le11_share": 0.5,
+   "hit_dist_median": 1.83,
+   "hit_dist_p10": 0.84,
+   "body_close_share": 0.379,
+   "yaw_err_median": 11.5,
+   "yaw_err_p90": 73.7
+  },
+  "v9_circler": {
+   "raw": "/home/ubuntu/data/gate/L_v9.pt circler hits/s per game 1.32 opp hits 6121.0 gap ticks median 12.0 share<=11 0.43 hit dist median 2.2 p10 1.08 body-close share 0.224 yaw err median 7.6 p90 36.3",
+   "hits_per_s": 1.32,
+   "opp_hits": 6121.0,
+   "gap_median_ticks": 12.0,
+   "gap_le11_share": 0.43,
+   "hit_dist_median": 2.2,
+   "hit_dist_p10": 1.08,
+   "body_close_share": 0.224,
+   "yaw_err_median": 7.6,
+   "yaw_err_p90": 36.3
+  },
+  "it1375_circler": {
+   "raw": "runs/large_v4/ckpt_0001375.pt circler hits/s per game 1.45 opp hits 6707.0 gap ticks median 11.0 share<=11 0.51 hit dist median 2.06 p10 1.07 body-close share 0.254 yaw err median 6.9 p90 32.5",
+   "hits_per_s": 1.45,
+   "opp_hits": 6707.0,
+   "gap_median_ticks": 11.0,
+   "gap_le11_share": 0.51,
+   "hit_dist_median": 2.06,
+   "hit_dist_p10": 1.07,
+   "body_close_share": 0.254,
+   "yaw_err_median": 6.9,
+   "yaw_err_p90": 32.5
+  }
+ }
+}
