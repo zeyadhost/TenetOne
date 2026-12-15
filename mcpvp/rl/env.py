@@ -47,6 +47,7 @@ class HumanCfg:
     mouse_lag: float = 0.5       # share of the gap to the wanted turn rate closed each tick
     mouse_noise: float = 0.05    # std of the turn-rate error, as a fraction of the turn rate
     click_gap: tuple = (1, 2)    # idle ticks after a click, drawn per click: 6.7 to 10 clicks/s
+    key_jitter: float = 0.25     # chance a key press or release lands one tick (50 ms) late
     reaction: int = 3            # extra ticks before the opponent's motion is perceived (150 ms)
     jerk_cost: float = 1.0e-4    # per degree/tick of change in turn rate
     key_cost: float = 2.0e-3     # per movement, jump or sprint key changing state
@@ -105,12 +106,15 @@ class DuelEnv:
         click = (a[..., 5] == 1) & (self.click_wait == 0)
         self.click_wait = np.where(click, self.rng.integers(h.click_gap[0], h.click_gap[1] + 1, click.shape),
                                    np.maximum(self.click_wait - 1, 0))
-        keys = a[..., KEY_AXES]
-        sneak, use = a[..., 4] == 1, a[..., 6] == 1
+        # Fingers are not metronomes: a change of key state sometimes lands a tick late.
+        late = self.rng.random(a.shape[:-1] + (len(KEY_AXES) + 2,)) < h.key_jitter
+        keys = np.where(late[..., :-2], self.keys, a[..., KEY_AXES])
+        sneak = np.where(late[..., -2], self.sneaking, a[..., 4] == 1)
+        use = np.where(late[..., -1], self.blocking, a[..., 6] == 1)
         self.motor_cost = (h.jerk_cost * jerk + h.key_cost * (keys != self.keys).sum(-1)
                            + h.sneak_cost * (sneak != self.sneaking) + h.block_cost * (use != self.blocking))
         self.keys, self.sneaking, self.blocking = keys.copy(), sneak, use
-        return (a[..., 0] - 1, a[..., 1] - 1, a[..., 2] == 1, a[..., 3] == 1, sneak, click, use,
+        return (keys[..., 0] - 1, keys[..., 1] - 1, keys[..., 2] == 1, keys[..., 3] == 1, sneak, click, use,
                 out[..., 0].astype(np.float32), out[..., 1].astype(np.float32))
 
     def _seen(self, back=0):

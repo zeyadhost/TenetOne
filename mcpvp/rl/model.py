@@ -5,6 +5,15 @@ import torch.nn as nn
 from mcpvp.rl.env import ACTION_DIMS, OBS_DIM
 
 
+# Named model sizes, so checkpoints of different capacity can be told apart and compared.
+SIZES = {"small": (256, 256), "medium": (512, 512, 512), "large": (1024, 1024, 1024, 1024)}
+
+
+def layers(hidden):
+    """Hidden layer widths from a size name or an explicit list."""
+    return SIZES[hidden] if isinstance(hidden, str) else tuple(hidden)
+
+
 def mlp(i, hidden, o, out_gain):
     layers, d = [], i
     for h in hidden:
@@ -22,9 +31,13 @@ def mlp(i, hidden, o, out_gain):
 class Policy(nn.Module):
     def __init__(self, hidden=(512, 512, 512), obs_dim=OBS_DIM, action_dims=ACTION_DIMS):
         super().__init__()
-        self.hidden, self.action_dims = tuple(hidden), tuple(action_dims)
+        hidden = layers(hidden)
+        self.hidden, self.action_dims = hidden, tuple(action_dims)
         self.actor = mlp(obs_dim, hidden, sum(action_dims), 0.01)
         self.critic = mlp(obs_dim, hidden, 1, 1.0)
+
+    def n_params(self):
+        return sum(p.numel() for p in self.parameters())
 
     def dists(self, obs):
         logits = self.actor(obs).float()

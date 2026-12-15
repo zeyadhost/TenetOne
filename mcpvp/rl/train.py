@@ -59,6 +59,7 @@ class Trainer:
         self.dir = cfg["run_dir"]
         os.makedirs(os.path.join(self.dir, "pool"), exist_ok=True)
         self.resume()
+        print(f"model size={cfg['hidden']} parameters={self.policy.n_params():,}", flush=True)
         self.env = VecDuelEnv(cfg["n_envs"], cfg["workers"], cfg["reward"], cfg["max_latency"], cfg["seed"], cfg.get("human"))
         self.env.configure(self.stage, 1000 * self.stage_i + self.it)
         self.opp_net = Policy(cfg["hidden"]).to(self.dev).eval()
@@ -70,7 +71,8 @@ class Trainer:
     # ------------------------------------------------------------ persistence
     def save(self, tag=None):
         state = dict(model=self.policy.state_dict(), opt=self.opt.state_dict(), scaler=self.scaler.state_dict(),
-                     it=self.it, steps=self.steps, stage=self.stage_i, elo=self.elo, best_elo=self.best_elo,
+                     it=self.it, steps=self.steps, stage=self.stage_i, size=self.cfg["hidden"],
+                     parameters=self.policy.n_params(), elo=self.elo, best_elo=self.best_elo,
                      pool=[p["name"] for p in self.pool], cfg=self.cfg)
         path = os.path.join(self.dir, f"{tag or f'ckpt_{self.it:07d}'}.pt")
         torch.save(state, path + ".tmp")

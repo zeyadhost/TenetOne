@@ -87,7 +87,7 @@ def test_click_rate_is_capped_at_human_speed():
 def test_sneak_spam_and_jerky_aim_cost_reward():
     from mcpvp.rl.env import RewardCfg
     quiet = RewardCfg(approach=0.0, aim=0.0)
-    env = DuelEnv(4, Rules(walls=True), quiet, start_dist=(12.0, 12.0))
+    env = DuelEnv(4, Rules(walls=True), quiet, start_dist=(12.0, 12.0), human=HumanCfg(key_jitter=0.0))
     assert np.abs(env.step(_act(4))[0]).max() == 0.0
     r = env.step(_act(4, a4=1))[0]
     assert np.allclose(r, -env.hm.sneak_cost)
@@ -109,3 +109,10 @@ def test_reaction_delay_hides_recent_opponent_motion():
             ticks += 1
         seen[name] = ticks
     assert seen["slow"] - seen["fast"] == 3
+
+
+def test_key_changes_sometimes_land_a_tick_late():
+    env = DuelEnv(2000, Rules(walls=True))
+    late = ~env.motor(_act(2000, a2=1))[2]          # jump pressed on this tick by everyone
+    assert abs(late.mean() - env.hm.key_jitter) < 0.05
+    assert env.motor(_act(2000, a2=1))[2].mean() > 0.9

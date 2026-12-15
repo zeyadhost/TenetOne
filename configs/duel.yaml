@@ -5,7 +5,7 @@ n_envs: 16384
 workers: 24          # simulation processes; leaves cores for the learner and evaluation
 rollout: 64            # ticks per iteration (3.2 s of game time per env)
 total_steps: 2.0e9     # learner timesteps
-hidden: [512, 512, 512]
+hidden: medium         # model size: small, medium, large (mcpvp/rl/model.py SIZES) or a list of layer widths
 ppo:
   lr: 2.0e-4
   gamma: 0.995         # ~10 s horizon at 20 ticks/s
@@ -19,7 +19,7 @@ ppo:
   amp: true            # FP16 autocast; T4 has no BF16
 reward: {win: 1.0, damage: 1.0, approach: 0.02, aim: 0.002}
 # Hand and eye limits between the policy and the game; see HumanCfg.
-human: {mouse_lag: 0.5, mouse_noise: 0.05, click_gap: [1, 2], reaction: 3,
+human: {mouse_lag: 0.5, mouse_noise: 0.05, click_gap: [1, 2], key_jitter: 0.25, reaction: 3,
         jerk_cost: 1.0e-4, key_cost: 2.0e-3, sneak_cost: 1.0e-2, block_cost: 1.0e-2}
 pool:
   size: 24             # historical snapshots kept as opponents
