@@ -335,6 +335,7 @@ class LiveAgent:
         s.t[:] = np.minimum(s.t, self.rules.max_ticks - 1)
         env.hurt = np.maximum(env.hurt, 0)
         env._geom()
+        env._remember()
         with torch.no_grad():
             a = self.policy.act(torch.from_numpy(env.obs()[0, :1]))[0][0].numpy()
         act = np.zeros((1, 2, 9), np.int64)

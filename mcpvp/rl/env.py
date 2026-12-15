@@ -18,7 +18,8 @@ YAW_BINS = np.array([-45, -20, -10, -5, -2, -0.5, 0, 0.5, 2, 5, 10, 20, 45], np.
 PITCH_BINS = np.array([-20, -8, -3, -1, 0, 1, 3, 8, 20], np.float32)
 # forward, strafe, jump, sprint, sneak, attack, use, yaw, pitch
 ACTION_DIMS = (3, 3, 2, 2, 2, 2, 2, len(YAW_BINS), len(PITCH_BINS))
-OBS_DIM = 47
+OBS_DIM = 58
+MEM = 5  # ticks of the opponent's perceived motion kept in mind
 
 KEY_AXES = [0, 1, 2, 3]             # forward, strafe, jump, sprint
 KEY_REST = [1, 1, 0, 0]             # their values with no key held
@@ -96,6 +97,7 @@ class DuelEnv:
         self.edge_on = np.zeros(n, np.int8)               # edge for side 1 from its next fight on
         self.raw = np.zeros((n, 2), bool)                 # players without hand and eye limits
         self.run = np.zeros((n, 2), np.int32)             # hits landed since last being hit
+        self.ov_mem = np.zeros((n, 2, MEM, 3))            # opponent's perceived step per tick, newest first
         self.opp_run = np.zeros((n, 2), np.int32)         # hits taken since last landing one
         self.turn = np.zeros((n, 2, 2))                   # current yaw and pitch rate, degrees/tick
         self.click_wait = np.zeros((n, 2), np.int32)
@@ -138,6 +140,7 @@ class DuelEnv:
         self.opp_run = np.where(gave, 0, self.opp_run + took)
 
     def reset_motor(self, mask):
+        self.ov_mem[mask] = 0.0
         """Hands at rest: no turn in progress, no keys held, ready to click."""
         self.turn[mask] = 0.0
         self.click_wait[mask] = 0
@@ -194,6 +197,12 @@ class DuelEnv:
         self.yaw_err = wrap(self.want_yaw - s.yaw)
         self.pitch_err = self.want_pitch - s.pitch
 
+    def _remember(self):
+        """Once per tick after _geom: what the eye saw the opponent do joins the short memory a player
+        reads a trajectory from. Nothing here is newer than the delayed view itself."""
+        self.ov_mem = np.roll(self.ov_mem, 1, 2)
+        self.ov_mem[:, :, 0] = np.clip(self.opp - self.opp_prev, -1.0, 1.0)
+
     def obs(self):
         s, r = self.sim, self.rules
         yr = np.radians(s.yaw.astype(np.float64))
@@ -206,6 +215,7 @@ class DuelEnv:
         vf, vr = local(s.mot)
         ov = self.opp - self.opp_prev
         of, orr = local(ov)
+        past = [c for k in (1, 2, 4) for c in (*local(self.ov_mem[:, :, k]), self.ov_mem[:, :, k, 1])]
         ye, oy = np.radians(self.yaw_err), np.radians(wrap(self.opp_yaw - self.want_yaw))
         half = r.platform_half
         # Open ground has no place to be: it reads as the middle of the walled arena everywhere.
@@ -229,6 +239,7 @@ class DuelEnv:
             self.click_wait / max(self.hm.click_gap[1], 1), self.sneaking,
             # Appended last so older checkpoints load with zero weights on them.
             s.fresh, np.minimum(self.run, RUN_SCALE) / RUN_SCALE, np.minimum(self.opp_run, RUN_SCALE) / RUN_SCALE,
+            *[c * VEL_SCALE for c in past], self.keys[..., 0] - 1.0, self.keys[..., 1] - 1.0,
         ]
         o = np.stack([np.asarray(c, np.float32) for c in cols], -1)
         assert o.shape[-1] == OBS_DIM
@@ -254,6 +265,7 @@ class DuelEnv:
             rew = rew + c - c[:, ::-1]
         self.note_hits(ev["hit"], ev["hit"][:, ::-1])
         self._geom()
+        self._remember()
         far = self.prev_dist > s.reach
         rew = rew + rw.approach * np.where(far, np.clip(self.prev_dist - self.dist, -1, 1), 0.0)
         rew = rew + rw.aim * np.clip(1.0 - np.abs(self.yaw_err) / 30.0, 0, 1) - self.motor_cost
