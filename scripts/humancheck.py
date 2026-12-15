@@ -27,7 +27,7 @@ LIMITS = {
     # physically 16-20 clicks/s, so the cap sits at the tick ceiling, not the median human.
     "close_clicks_per_s": (3.0, 20.0),       # measured owner boxing: about 8.6/s when close in the long recording
     "click_interval_cv": (0.15, None),          # a metronome has 0
-    "same_interval_run_share": (None, 0.6),     # share of clicks in runs of 5+ identical gaps
+    "same_interval_run_share": (None, 0.75),    # share of clicks in runs of 5+ identical gaps; spam bursts make long 1-tick runs
     "turn_deg_per_tick_p99": (None, 45.0),
     "turn_deg_per_tick_max": (None, 120.0),
     "turn_accel_deg_p99": (None, 40.0),
