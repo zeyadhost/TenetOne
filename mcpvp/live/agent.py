@@ -101,6 +101,7 @@ class LiveAgent:
         if first:      # a new player entity (login or respawn) starts from scratch
             s.reset(np.ones(s.n, bool), dist=4.0, lat=0)
             s.health[0, 0] = self.health
+            s.on_ground[0, 0] = False   # a new Entity is not on the ground until its first move lands it
             self.last = None
         s.pos[0, 0] = np.array([x, y, z]) - self.origin
         s.pos[0, 1] = FAR
