@@ -185,7 +185,7 @@ class LiveAgent:
             yaw = yaw + float(self.sim.yaw[0, 0]) if flags & 8 else yaw
             pitch = pitch + float(self.sim.pitch[0, 0]) if flags & 16 else pitch
             self.log("teleport", self.name, self.stats["ticks"], "sim", np.round(w, 3).tolist(), "server",
-                     [round(x, 3), round(y, 3), round(z, 3)], "mot", np.round(self.sim.mot[0, 0], 3).tolist(),
+                     [round(float(x), 3), round(float(y), 3), round(float(z), 3)], "mot", np.round(self.sim.mot[0, 0], 3).tolist(),
                      "ground", bool(self.sim.on_ground[0, 0]), "sneak", self.sent_sneak, "hp", self.health)
             self._teleport(x, y, z, yaw, pitch, flags)
         elif pid == 0x0C:
@@ -197,6 +197,7 @@ class LiveAgent:
             self.ents[eid] = dict(f=[fx, fy, fz], pos=p.copy(), prev=p.copy(), inc=0, yaw=yaw * 360.0 / 256.0,
                                   tyaw=yaw * 360.0 / 256.0, ground=True, block=bool((flags or 0) & 0x10))
             self.opp = eid
+            self.log("spawn", self.stats["ticks"], eid, np.round(p, 2).tolist())
             self._lost()
         elif pid == 0x12:
             eid = r.varint()
@@ -205,6 +206,7 @@ class LiveAgent:
         elif pid == 0x13:
             for _ in range(r.varint()):
                 eid = r.varint()
+                self.log("destroy", self.stats["ticks"], eid)
                 self.ents.pop(eid, None)
                 if eid == self.opp:
                     self.opp = None

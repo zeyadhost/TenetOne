@@ -118,8 +118,7 @@ def main():
                 srv.cmd(f"fill {x0} {y} {z0} {x1} {y + 3} {z1} minecraft:glass")
         for rnd in range(a.rounds if boxing else 0):
             ld.box_kit(srv, (human, AGENT))
-            srv.cmd(f"tp {human} -3.0 {y} 0.0 -90 0")
-            srv.cmd(f"tp {AGENT} 3.0 {y} 0.0 90 0")
+            ld.box_start(srv, human, AGENT)
             srv.cmd(f"say round {rnd + 1} of {a.rounds}: first to {a.hits} hits")
             note("round_start", round=rnd + 1)
             winner, tally = ld.box_round(srv, hits, (human, AGENT), a.hits, gone=rf"{human} left the game")

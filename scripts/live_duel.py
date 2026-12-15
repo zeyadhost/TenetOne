@@ -44,6 +44,7 @@ BOX_KIT = ("slot.hotbar.0 diamond_sword",)
 # Resistance V takes all damage out of a hit and leaves its knockback and hurt time alone.
 BOX_EFFECTS = ("minecraft:resistance 1000000 4 true", "minecraft:saturation 1000000 255 true")
 SIDEBAR = "hits"
+BOX_MARK_X = 3.0   # blocks from the midpoint each boxer starts a round at
 TRACE_ENV = "MCPVP_TRACE"   # set to 1 to log every agent tick to the temp folder
 ARMOR = ("slot.armor.head diamond_helmet", "slot.armor.chest diamond_chestplate",
          "slot.armor.legs diamond_leggings", "slot.armor.feet diamond_boots", "slot.hotbar.0 diamond_sword")
@@ -87,6 +88,18 @@ def agent_proc(name, ckpt, seed, stop, out, boxing=False, hits=None):
                   file=trace, flush=True)
         ag.on_inputs = tick_trace
     out.put((name, ag.run(stop=stop.is_set)))
+
+
+def box_start(srv, left, right, y=FLOOR_Y):
+    """Put both players on their marks, 6 blocks apart and facing each other, where `left` stands.
+
+    The open floor is the same everywhere, so the round starts where the last one ended. Pulling both
+    back to a fixed spot from far out makes a 1.8 server hide them from each other until one has
+    moved 4+ blocks, which two players waiting to see each other never do.
+    """
+    srv.cmd(f"tp {right} {left}")
+    srv.cmd(f"tp {left} ~ {y} ~ -90 0")
+    srv.cmd(f"tp {right} ~{2 * BOX_MARK_X} {y} ~ 90 0")
 
 
 def box_kit(srv, names):
@@ -243,8 +256,7 @@ def main():
     for rnd in range(a.rounds if a.boxing else 0):
         box_kit(srv, names)
         time.sleep(0.3)
-        srv.cmd(f"tp AgentA -3.0 {y} 0.0 -90 0")
-        srv.cmd(f"tp AgentB 3.0 {y} 0.0 90 0")
+        box_start(srv, "AgentA", "AgentB")
         t0 = time.time()
         winner, score = box_round(srv, hits, names, a.boxing)
         results.append(dict(round=rnd, winner=winner, score=score, seconds=round(time.time() - t0, 1)))
