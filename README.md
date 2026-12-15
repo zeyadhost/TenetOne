@@ -342,6 +342,7 @@ training logs because `runs/` is git-ignored.
 | [`mcpvp/il/replay.py`](mcpvp/il/replay.py) | Reconstructs per-tick actions from recorded human packets |
 | [`scripts/`](scripts/) | Training evaluation, live duels, live bridging, play-against-it entrypoint |
 | [`tools/scanrec.py`](tools/scanrec.py) | Summarizes real-server/relay packet recordings: clicks, bursts, aim, hits and entity motion |
+| [`tools/hitmove.py`](tools/hitmove.py) | Measures a checkpoint's forward-speed curve around landed hits |
 | [`harness/java/Golden.java`](harness/java/Golden.java) | Real-server-class golden trace harness |
 | [`tests/`](tests/) | Simulator, packet, replay and golden-trace tests |
 | [`tools/`](tools/) | Measurement and documentation utilities |
