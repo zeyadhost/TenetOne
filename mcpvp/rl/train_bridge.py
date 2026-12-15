@@ -19,6 +19,7 @@ import yaml
 
 from mcpvp.rl.bridge import ACTION_DIMS, OBS_DIM, BridgeCfg, BridgeEnv
 from mcpvp.rl.model import Policy, fit_obs
+from mcpvp.rl.train import apply_overrides
 
 INFO = ("success", "fell", "length", "gap", "placed", "front")
 
@@ -269,9 +270,7 @@ def main():
     ap.add_argument("--set", nargs="*", default=[])
     a = ap.parse_args()
     cfg = yaml.safe_load(open(a.config))
-    for kv in a.set:
-        k, v = kv.split("=", 1)
-        cfg[k] = yaml.safe_load(v)
+    apply_overrides(cfg, a.set)
     BridgeTrainer(cfg).run()
 
 

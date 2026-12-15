@@ -338,15 +338,28 @@ class Trainer:
         self.env.close()
 
 
+def apply_overrides(cfg, overrides):
+    """Apply `a.b=value` command-line overrides inside nested config dictionaries."""
+    for kv in overrides:
+        k, v = kv.split("=", 1)
+        node = cfg
+        parts = k.split(".")
+        for part in parts[:-1]:
+            node = node.setdefault(part, {})
+            if not isinstance(node, dict):
+                raise ValueError(f"config override {k!r} crosses a non-table value")
+        node[parts[-1]] = yaml.safe_load(v)
+    return cfg
+
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="configs/duel.yaml")
     ap.add_argument("--set", nargs="*", default=[], help="overrides, e.g. n_envs=256 total_steps=1e6")
     a = ap.parse_args()
     cfg = yaml.safe_load(open(a.config))
-    for kv in a.set:
-        k, v = kv.split("=", 1)
-        cfg[k] = yaml.safe_load(v)
+    apply_overrides(cfg, a.set)
     cfg["total_steps"] = float(cfg["total_steps"])
     os.makedirs(cfg["run_dir"], exist_ok=True)
     Trainer(cfg).run()

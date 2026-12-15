@@ -367,3 +367,16 @@ sha256 after download; the parent cannot see the child's disk.
   idle-target diagnostic it produces about 4.97 close swings/s with a 69.5% client-connect share. Against
   v9 in 500 boxing games it still loses every game but lands 12.2 hits/game, so it is pressure rather than
   a gate opponent [measured].
+
+## 28. Combo08 Run State and Config Override Fix (2026-12-15, receiving session)
+- The dotted `--set` bug is fixed in both duel and bridge trainers: `ppo.lr=1.0e-4` now edits
+  `cfg["ppo"]["lr"]` instead of creating an unused top-level key. This is infrastructure only; the
+  current large run intentionally still trains at `ppo.lr: 2.0e-4` because that is the optimizer state
+  it has always used [implemented, regression test added].
+- Combo08 first short segment reached `runs/large_v4/ckpt_0001450.pt` (it 1450, 2,195,473,600 steps).
+  Backup: `~/data/gate/L_combo08_it1450.pt`, sha256
+  `1223dccbc06e854fa02bab48ece369330bc2d4d26699a9291d1c6259bae78860`. At that point close-range clicking
+  had moved only slightly (iteration 1450: overall cps 2.76, close cps 4.31, connect rate 0.809),
+  far too little to call the click problem solved [measured].
+- The trainer was then restarted once more from it1450 so the stronger/corrected comboer click scheduling
+  is part of the opponent mix. No further restarts are planned unless a mechanics bug is found [decision].
