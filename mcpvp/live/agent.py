@@ -29,36 +29,43 @@ class _LiveEnv(DuelEnv):
 
     def _seen(self, back=0):
         o = self.live
-        pos = np.zeros((1, 2, 3))
-        pos[0, 0] = o["prev"] if back else o["pos"]
-        pos[0, 1] = self.sim.pos[0, 0]
-        z = lambda v, dt: np.array([[v, 0]], dt)
+        pos = np.zeros((self.n, 2, 3))
+        pos[:, 0] = o["prev"] if back else o["pos"]
+        pos[:, 1] = self.sim.pos[:, 0]
+        z = lambda v, dt: np.tile(np.array([[v, 0]], dt), (self.n, 1))
         return pos, z(o["yaw"], np.float32), z(o["ground"], bool), z(o["block"], bool)
 
 
 class LiveAgent:
-    def __init__(self, host, port, name, checkpoint, arena=(0.0, 4.0, 0.0), rules=None, seed=0, log=None):
+    def __init__(self, host, port, name, checkpoint, arena=(0.0, 4.0, 0.0), rules=None, seed=0, log=None,
+                 conn=None, n=1, human=None):
+        """`conn`, `n` and `human` let a recording be replayed through the same client model:
+        no socket, no policy, and `n` copies of the simulator to try inputs in."""
         self.name, self.origin, self.log = name, np.array(arena, float), log or (lambda *a: None)
-        ck = torch.load(checkpoint, map_location="cpu", weights_only=False)
-        state = ck["model"] if "model" in ck else ck
-        hidden = [state[k].shape[0] for k in state if k.startswith("actor.") and k.endswith(".weight") and state[k].ndim == 2][:-1]
-        if state["actor.0.weight"].shape[1] != OBS_DIM:
-            raise ValueError(f"{checkpoint} was trained with a different observation layout than this code")
-        self.policy = Policy(hidden)
-        self.policy.load_state_dict(state)
-        self.policy.eval()
-        torch.manual_seed(seed)
+        self.on_inputs = None   # called with the hand's outputs each tick, for traces
+        ck = {}
+        if checkpoint is not None:
+            ck = torch.load(checkpoint, map_location="cpu", weights_only=False)
+            state = ck["model"] if "model" in ck else ck
+            hidden = [state[k].shape[0] for k in state
+                      if k.startswith("actor.") and k.endswith(".weight") and state[k].ndim == 2][:-1]
+            if state["actor.0.weight"].shape[1] != OBS_DIM:
+                raise ValueError(f"{checkpoint} was trained with a different observation layout than this code")
+            self.policy = Policy(hidden)
+            self.policy.load_state_dict(state)
+            self.policy.eval()
+            torch.manual_seed(seed)
         self.rules = rules or Rules(walls=True, armor_points=20, max_ticks=2400)
         self.env = _LiveEnv.__new__(_LiveEnv)
         self.env.live = dict(pos=FAR.copy(), prev=FAR.copy(), yaw=0.0, ground=True, block=False)
         # Same hand and eye limits the checkpoint trained with.
-        human = HumanCfg(**(ck.get("cfg", {}).get("human", {}) if isinstance(ck.get("cfg"), dict) else {}))
-        DuelEnv.__init__(self.env, 1, self.rules, RewardCfg(), seed=seed, max_latency=0, human=human)
+        human = human or HumanCfg(**(ck.get("cfg", {}).get("human", {}) if isinstance(ck.get("cfg"), dict) else {}))
+        DuelEnv.__init__(self.env, n, self.rules, RewardCfg(), seed=seed, max_latency=0, human=human)
         self.seen = deque(maxlen=human.reaction + 2)   # rendered opponent states, newest last
         self.sim = self.env.sim
         self.sim.server_enabled = False
-        self.sim.seen_override = np.zeros((1, 2, 3))
-        self.conn = Connection(host, port, name)
+        self.sim.seen_override = np.zeros((n, 2, 3))
+        self.conn = conn or Connection(host, port, name)
         self.eid = None
         self.spawned = False
         self.ents = {}          # eid -> dict(fx, fy, fz, tx.., pos, inc, yaw, ground, block)
@@ -76,7 +83,7 @@ class LiveAgent:
 
     def _teleport(self, x, y, z, yaw, pitch):
         s = self.sim
-        s.reset(np.ones(1, bool), dist=4.0, lat=0)
+        s.reset(np.ones(s.n, bool), dist=4.0, lat=0)
         s.pos[0, 0] = np.array([x, y, z]) - self.origin
         s.pos[0, 1] = FAR
         s.yaw[0, 0], s.pitch[0, 0] = yaw, pitch
@@ -84,7 +91,7 @@ class LiveAgent:
         s.health[0, 0] = self.health
         self.env.hurt[:] = 0
         self.env.opp_hurt[:] = 0
-        self.env.reset_motor(np.ones(1, bool))
+        self.env.reset_motor(np.ones(s.n, bool))
         self.conn.send(0x06, struct.pack(">dddff?", x, y, z, yaw, pitch, False))
         self.last = None
         self.spawned = True
@@ -241,7 +248,10 @@ class LiveAgent:
         act[0, 0] = a
         act[0, 1] = (1, 1, 0, 0, 0, 0, 0, len(YAW_BINS) // 2, len(PITCH_BINS) // 2)
         was_sprint = bool(s.sent_sprint[0, 0])
-        s.step(*env.motor(act))
+        inputs = env.motor(act)
+        if self.on_inputs:
+            self.on_inputs(inputs)
+        s.step(*inputs)
         s.pos[0, 1] = FAR
         env.hurt = np.maximum(env.hurt - 1, 0)
         env.opp_hurt = np.maximum(env.opp_hurt - 1, 0)
