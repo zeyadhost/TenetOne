@@ -86,6 +86,7 @@ class DuelSim:
         self.yaw, self.pitch = z(dt=F), z(dt=F)
         self.on_ground = z(dt=bool)
         self.sprint = z(dt=bool)          # client sprint flag
+        self.fed = np.ones((n, 2), bool)  # FoodStats.getFoodLevel() > 6: sprinting allowed
         self.air_sprint = z(dt=bool)      # sprint flag baked into jumpMovementFactor
         self.sent_sprint = z(dt=bool)     # EntityPlayerSP.serverSprintState
         self.srv_sprint = z(dt=bool)      # server-side flag (cleared by a sprint hit)
@@ -226,6 +227,7 @@ class DuelSim:
         tmin = np.where(par, np.where(inside_ax, -np.inf, np.inf), np.minimum(t1, t2)).max(-1)
         tmax = np.where(par, np.where(inside_ax, np.inf, -np.inf), np.maximum(t1, t2)).min(-1)
         t_ent = np.maximum(tmin, 0.0)
+        self.aim_t = t_ent      # distance along the look ray to the opponent's box
         if self.world is not None:
             e, dd = eye.reshape(-1, 3), d.reshape(-1, 3)
             bh, cell, side, pt = self.world.raytrace(np.repeat(self._ar, 2), e, e + dd * REACH_BLOCK)
@@ -308,6 +310,7 @@ class DuelSim:
         # rightClickMouse fires on a fresh press, or while held once the delay has run out.
         rclick = can & use & (~self.prev_use | (self.use_delay == 0))
         self.use_delay[rclick] = r.use_delay
+        ev["rclick"], ev["aim_ent"] = rclick, hit
         self.prev_use = use.copy()
         self.using |= rclick & (self.held == 0)
         ev["place"] = self._place(rclick & (self.held == 1)) if self.world is not None else np.zeros_like(rclick)
@@ -325,9 +328,9 @@ class DuelSim:
         tap = self.on_ground & ~sneak & ~was_fwd & is_fwd & ~self.sprint & ~self.using
         arm = tap & (self.sprint_toggle <= 0) & ~sprint_key
         self.sprint_toggle[arm] = 7
-        self.sprint |= tap & ~arm
-        self.sprint |= is_fwd & ~self.using & sprint_key
-        self.sprint &= ~(~is_fwd | self.collided_h)
+        self.sprint |= tap & ~arm & self.fed
+        self.sprint |= is_fwd & ~self.using & sprint_key & self.fed
+        self.sprint &= ~(~is_fwd | self.collided_h | ~self.fed)
         self.prev_fwd = mf
         # --- EntityLivingBase.onLivingUpdate
         self.jump_ticks = np.maximum(self.jump_ticks - 1, 0)

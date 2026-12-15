@@ -35,6 +35,7 @@ class RewardCfg:
     approach: float = 0.02     # per block closed while out of reach (potential based)
     aim: float = 0.002         # per tick, scaled by how centred the opponent is
     hit: float = 0.05          # per hit of difference when damage is off (boxing, sumo)
+    combo: float = 0.0         # per landed hit, times hits already in the run (capped at COMBO_CAP)
 
 
 @dataclass
@@ -53,6 +54,7 @@ class EdgeCfg:
 EDGE_REACH, EDGE_RAW = 1, 2   # values of DuelEnv.edge_on
 
 
+COMBO_CAP = 4     # run length past which a further hit earns no larger combo bonus
 RUN_SCALE = 5.0   # hits in a row at which the combo-count observations saturate
 
 
@@ -66,6 +68,9 @@ class HumanCfg:
     """
     mouse_lag: float = 0.5       # share of the gap to the wanted turn rate closed each tick
     mouse_noise: float = 0.05    # std of the turn-rate error, as a fraction of the turn rate
+    # Chance that a hand already clicking clicks once more when the policy stops: people click
+    # in bursts and cannot cut one off on the exact tick, so some swings land on air.
+    click_persist: float = 0.0
     click_gap: tuple = (1, 2)    # idle ticks after a click, drawn per click: 6.7 to 10 clicks/s
     key_jitter: float = 0.25     # chance a key press or release lands one tick (50 ms) late
     reaction: int = 3            # extra ticks before the opponent's motion is perceived (150 ms)
@@ -94,6 +99,7 @@ class DuelEnv:
         self.opp_run = np.zeros((n, 2), np.int32)         # hits taken since last landing one
         self.turn = np.zeros((n, 2, 2))                   # current yaw and pitch rate, degrees/tick
         self.click_wait = np.zeros((n, 2), np.int32)
+        self.burst = np.zeros((n, 2), bool)               # clicked at the previous opportunity
         self.keys = np.zeros((n, 2, len(KEY_AXES)), np.int64)
         self.sneaking = np.zeros((n, 2), bool)
         self.blocking = np.zeros((n, 2), bool)           # right mouse button held
@@ -135,6 +141,7 @@ class DuelEnv:
         """Hands at rest: no turn in progress, no keys held, ready to click."""
         self.turn[mask] = 0.0
         self.click_wait[mask] = 0
+        self.burst[mask] = False
         self.keys[mask] = KEY_REST
         self.sneaking[mask] = False
         self.blocking[mask] = False
@@ -148,7 +155,10 @@ class DuelEnv:
         jerk = np.abs(new - self.turn).sum(-1)
         self.turn = new
         out = new * (1.0 + np.where(raw, 0.0, h.mouse_noise)[..., None] * self.rng.standard_normal(new.shape))
-        click = (a[..., 5] == 1) & (self.click_wait == 0)
+        ready = self.click_wait == 0
+        carry = self.burst & ~raw & (self.rng.random(ready.shape) < h.click_persist)
+        click = ((a[..., 5] == 1) | carry) & ready
+        self.burst = np.where(ready, click, self.burst)
         gap = np.where(raw, 0, self.rng.integers(h.click_gap[0], h.click_gap[1] + 1, click.shape))
         self.click_wait = np.where(click, gap, np.maximum(self.click_wait - 1, 0))
         # Fingers are not metronomes: a change of key state sometimes lands a tick late.
@@ -239,6 +249,9 @@ class DuelEnv:
             rew = rw.hit * (h - h[:, ::-1])
         self.hurt = np.where(ev["hit"][:, ::-1], HURT_TICKS, np.maximum(self.hurt - 1, 0))
         self.opp_hurt = np.where(ev["hit"], HURT_TICKS, np.maximum(self.opp_hurt - 1, 0))
+        if rw.combo:
+            c = rw.combo * np.minimum(self.run, COMBO_CAP) * ev["hit"]
+            rew = rew + c - c[:, ::-1]
         self.note_hits(ev["hit"], ev["hit"][:, ::-1])
         self._geom()
         far = self.prev_dist > s.reach

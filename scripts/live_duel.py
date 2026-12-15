@@ -16,6 +16,8 @@ import tempfile
 import threading
 import time
 
+import numpy as np
+
 PORT = 25601
 HALF = 8            # arena half-width; must equal Rules.platform_half used in training
 FLOOR_Y = 4         # feet height on default superflat
@@ -79,6 +81,9 @@ def agent_proc(name, ckpt, seed, stop, out, boxing=False, hits=None):
                   "turn", round(float(inp[7][0, 0]), 2), round(float(inp[8][0, 0]), 2), "fwd", int(inp[0][0, 0]),
                   "strafe", int(inp[1][0, 0]), "jump", int(inp[2][0, 0]), "sprint", int(inp[3][0, 0]),
                   "click", int(inp[5][0, 0]), "opp_hurt", st["opp_hurt"], "own_hurt", st["own_hurt"],
+                  "use", int(inp[6][0, 0]), "sneak", int(inp[4][0, 0]), "pos", np.round(ag.sim.pos[0, 0], 4).tolist(),
+                  "mot", np.round(ag.sim.mot[0, 0], 4).tolist(), "gnd", int(ag.sim.on_ground[0, 0]),
+                  "spr", int(ag.sim.sprint[0, 0]), "t", round(time.time() % 3600, 2),
                   file=trace, flush=True)
         ag.on_inputs = tick_trace
     out.put((name, ag.run(stop=stop.is_set)))
@@ -124,10 +129,23 @@ def box_round(srv, hits, names, target, timeout=BOX_ROUND_SECONDS, gone=None, po
     return None, shown
 
 
+def fill(srv, box, block, tries=20):
+    """/fill that waits for the server's answer: it fails silently while the chunks are still loading."""
+    for _ in range(tries):
+        with srv.cv:
+            cur = len(srv.lines)
+        srv.cmd(f"fill {box} {block}")
+        m, _ = srv.wait_for(r"blocks filled|Cannot place blocks|not loaded", cur, 5)
+        if m and "filled" in m.group(0):
+            return
+        time.sleep(0.5)
+    raise RuntimeError(f"could not fill {box} with {block}")
+
+
 def box_setup(srv):
     # A world left over from duel mode still has its glass walls.
     h, y = HALF, FLOOR_Y
-    srv.cmd(f"fill {-h - 1} {y} {-h - 1} {h} {y + 3} {h} minecraft:air")
+    fill(srv, f"{-h - 1} {y} {-h - 1} {h} {y + 3} {h}", "minecraft:air")
     srv.cmd(f"scoreboard objectives add {SIDEBAR} dummy Hits")
     srv.cmd(f"scoreboard objectives setdisplay sidebar {SIDEBAR}")
 
@@ -185,6 +203,9 @@ def main():
     ap.add_argument("--jar", default=os.path.expanduser("~/data/mc189/server.jar"))
     ap.add_argument("--workdir", default=os.path.expanduser("~/data/mc189/live-server"))
     ap.add_argument("--out", default=None)
+    ap.add_argument("--console", action="append", default=[], metavar="CMD",
+                    help="server console command to run once both agents joined (repeatable)")
+    ap.add_argument("--log", default=None, help="write the whole server console here (anti-cheat alerts land in it)")
     ap.add_argument("--boxing", type=int, default=0, metavar="HITS", help="boxing on open ground: first to HITS hits")
     a = ap.parse_args()
     srv = Server(a.jar, a.workdir)
@@ -202,7 +223,7 @@ def main():
         p.start()
     cur = 0
     for n in names:      # either may join first, so each search starts from the top of the log
-        m, end = srv.wait_for(rf"{n} joined the game")
+        m, end = srv.wait_for(rf"{n}(\[\S*\])? (joined the game|logged in)")
         assert m, f"{n} did not join"
         cur = max(cur, end)
     h, y = HALF, FLOOR_Y
@@ -212,10 +233,12 @@ def main():
     if a.boxing:
         box_setup(srv)
     else:
-        srv.cmd(f"fill {-h - 1} {y - 1} {-h - 1} {h} {y - 1} {h} minecraft:stone")
-        srv.cmd(f"fill {-h} {y} {-h} {h - 1} {y + 3} {h - 1} minecraft:air")
+        fill(srv, f"{-h - 1} {y - 1} {-h - 1} {h} {y - 1} {h}", "minecraft:stone")
+        fill(srv, f"{-h} {y} {-h} {h - 1} {y + 3} {h - 1}", "minecraft:air")
         for x0, z0, x1, z1 in ((-h - 1, -h - 1, -h - 1, h), (h, -h - 1, h, h), (-h - 1, -h - 1, h, -h - 1), (-h - 1, h, h, h)):
-            srv.cmd(f"fill {x0} {y} {z0} {x1} {y + 3} {z1} minecraft:glass")
+            fill(srv, f"{x0} {y} {z0} {x1} {y + 3} {z1}", "minecraft:glass")
+    for c in a.console:
+        srv.cmd(c)
     results = []
     for rnd in range(a.rounds if a.boxing else 0):
         box_kit(srv, names)
@@ -256,6 +279,9 @@ def main():
         agents=stats, referee_teleports_per_agent=a.rounds + 1,
     )
     srv.stop()
+    if a.log:
+        with srv.cv:
+            open(a.log, "w").write("\n".join(srv.lines) + "\n")
     print(json.dumps(summary, indent=1))
     if a.out:
         json.dump(summary, open(a.out, "w"), indent=1)

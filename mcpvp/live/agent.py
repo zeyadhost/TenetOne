@@ -12,7 +12,7 @@ import time
 import numpy as np
 import torch
 
-from mcpvp.live.protocol import Connection, varint
+from mcpvp.live.protocol import Connection, string, varint
 from collections import deque
 
 from mcpvp.rl.env import HURT_TICKS, OBS_DIM, PITCH_BINS, YAW_BINS, DuelEnv, HumanCfg, RewardCfg
@@ -22,8 +22,10 @@ from mcpvp.sim.duel import Rules
 TICK = 0.05
 FAR = np.array([0.0, 0.0, 1000.0])   # parking spot for the unused second sim slot
 SETTLE_TICKS = 4     # on top of the reaction time: ticks to find the opponent after a teleport or spawn
+SCENE_JUMP = 2.0     # blocks: a teleport further than this is a new scene, not a correction
 JUMP_FP = 8 * 32     # an entity teleport further than this (1/32 block) is a command, not walking
 REST = (1, 1, 0, 0, 0, 0, 0, len(YAW_BINS) // 2, len(PITCH_BINS) // 2)   # no keys, no click, mouse still
+BRAND, LOCALE, VIEW_DISTANCE, SKIN_PARTS = "vanilla", "en_US", 12, 0x7F   # vanilla client defaults
 SWORD_SLOT = struct.pack(">hbhb", 276, 1, 0, 0)   # diamond sword, count 1, no NBT
 
 
@@ -85,24 +87,34 @@ class LiveAgent:
     def _world(self, p):
         return p + self.origin
 
-    def _teleport(self, x, y, z, yaw, pitch):
-        s = self.sim
-        s.reset(np.ones(s.n, bool), dist=4.0, lat=0)
+    def _teleport(self, x, y, z, yaw, pitch, rel=0):
+        """NetHandlerPlayClient.handlePlayerPosLook: the body is put somewhere else and loses its motion on
+        every axis the server gave absolutely. Sprint, ground and timers carry on, as they do in the client."""
+        s, first = self.sim, not self.spawned
+        old = s.pos[0, 0].copy()
+        if first:      # a new player entity (login or respawn) starts from scratch
+            s.reset(np.ones(s.n, bool), dist=4.0, lat=0)
+            s.health[0, 0] = self.health
+            self.last = None
         s.pos[0, 0] = np.array([x, y, z]) - self.origin
         s.pos[0, 1] = FAR
-        s.yaw[0, 0], s.pitch[0, 0] = yaw, pitch
-        s.mot[0, 0] = 0.0
-        s.health[0, 0] = self.health
-        self.env.hurt[:] = 0
-        self.env.opp_hurt[:] = 0
-        self.env.run[:] = 0
-        self.env.opp_run[:] = 0
-        self.env.reset_motor(np.ones(s.n, bool))
+        s.yaw[0, 0], s.pitch[0, 0] = yaw, np.clip(pitch, -90.0, 90.0)
+        for ax in range(3):
+            if not rel >> ax & 1:
+                s.mot[0, 0, ax] = 0.0
         self.conn.send(0x06, struct.pack(">dddff?", x, y, z, yaw, pitch, False))
-        self.last = None
         self.spawned = True
         self.stats["teleports"] += 1
-        self._lost()
+        if first or np.abs(s.pos[0, 0] - old)[[0, 2]].max() > SCENE_JUMP:
+            # Moved somewhere else entirely (a new round), not nudged: the fight starts over.
+            s.t[:] = 0
+            s.hits[:] = 0
+            self.env.hurt[:] = 0
+            self.env.opp_hurt[:] = 0
+            self.env.run[:] = 0
+            self.env.opp_run[:] = 0
+            self.env.reset_motor(np.ones(s.n, bool))
+            self._lost()
 
     def _lost(self):
         """The scene just changed under the player: what was seen before says nothing about now,
@@ -113,28 +125,53 @@ class LiveAgent:
     def _ent(self, eid):
         return self.ents.get(eid)
 
-    def _target(self, e, yaw=None, ground=None):
-        e["inc"] = 3   # EntityOtherPlayerMP interpolates to the new server position over 3 ticks
+    def _target(self, e, yaw=None, ground=None, keep=False):
+        # EntityOtherPlayerMP.setPositionAndRotation2: glide to the new server position over 3 ticks.
+        e["tgt"] = e["pos"].copy() if keep else np.array(e["f"]) / 32.0
+        e["inc"] = 3
         if yaw is not None:
             e["tyaw"] = yaw * 360.0 / 256.0
         if ground is not None:
             e["ground"] = ground
 
     def _meta_flags(self, r):
-        """Byte at metadata index 0 (entity flags) if it leads the list, else None."""
-        if r.i < len(r.d):
+        """Byte at metadata index 0 (entity flags) wherever it sits in the list, else None."""
+        flags = None
+        while r.i < len(r.d):
             head = r.take("B")
-            if head != 0x7F and head & 0x1F == 0 and head >> 5 == 0:
-                return r.take("b")
-        return None
+            if head == 0x7F:
+                break
+            kind, index = head >> 5, head & 0x1F
+            if kind == 0:
+                v = r.take("b")
+                if index == 0:
+                    flags = v
+            elif kind == 4:
+                r.string()
+            elif kind == 5:
+                if r.take("h") >= 0:   # an item stack: id, count, damage, then NBT we cannot skip
+                    break
+            else:
+                r.take({1: "h", 2: "i", 3: "f", 6: "iii", 7: "fff"}[kind])
+        return flags
 
     def handle(self, pid, r):
         if pid == 0x00:
             self.conn.send(0x00, varint(r.varint()))
         elif pid == 0x01:
             self.eid = r.take("i")
+            # What a vanilla client announces on joining: its brand and its options.
+            self.conn.send(0x17, string("MC|Brand") + string(BRAND))
+            self.conn.send(0x15, string(LOCALE) + struct.pack(">bb?B", VIEW_DISTANCE, 0, True, SKIN_PARTS))
+        elif pid == 0x32:
+            # Window transaction: vanilla sends back every one the server did not accept.
+            window, action, accepted = r.take("bh?")
+            if not accepted:
+                self.conn.send(0x0F, struct.pack(">bh?", window, action, True))
         elif pid == 0x06:
             hp = r.take("f")
+            food = r.varint()
+            self.sim.fed[0, 0] = food > 6
             self.health = hp
             self.sim.health[0, 0] = max(hp, 0.0)
             if hp <= 0:
@@ -150,7 +187,7 @@ class LiveAgent:
             self.log("teleport", self.name, self.stats["ticks"], "sim", np.round(w, 3).tolist(), "server",
                      [round(x, 3), round(y, 3), round(z, 3)], "mot", np.round(self.sim.mot[0, 0], 3).tolist(),
                      "ground", bool(self.sim.on_ground[0, 0]), "sneak", self.sent_sneak, "hp", self.health)
-            self._teleport(x, y, z, yaw, pitch)
+            self._teleport(x, y, z, yaw, pitch, flags)
         elif pid == 0x0C:
             eid = r.varint()
             r.take("QQ")
@@ -183,17 +220,20 @@ class LiveAgent:
             if e:
                 yaw, _ = r.take("bb")
                 self._target(e, yaw, r.take("?"))
+        elif pid == 0x14:
+            e = self._ent(r.varint())
+            if e:
+                self._target(e)
         elif pid == 0x18:
             e = self._ent(r.varint())
             if e:
                 fx, fy, fz, yaw, _p, g = r.take("iiibb?")
                 if e is self.ents.get(self.opp) and max(abs(a - b) for a, b in zip(e["f"], (fx, fy, fz))) > JUMP_FP:
-                    # Moved by command, not on foot: it does not glide there on screen.
-                    e["pos"] = np.array([fx, fy, fz]) / 32.0
-                    e["prev"] = e["pos"].copy()
-                    self._lost()
+                    self._lost()   # moved by command, not on foot
                 e["f"] = [fx, fy, fz]
-                self._target(e, yaw, g)
+                # NetHandlerPlayClient.handleEntityTeleport ignores a teleport within the packet's rounding.
+                d = np.abs(e["pos"] - np.array(e["f"]) / 32.0)
+                self._target(e, yaw, g, keep=bool(d[0] < 0.03125 and d[1] < 0.015625 and d[2] < 0.03125))
         elif pid == 0x1A:
             eid, status = r.take("ib")
             if status == 2 and eid == self.opp:
@@ -210,10 +250,16 @@ class LiveAgent:
                 if self.on_hit:
                     self.on_hit(1)
         elif pid == 0x1C:
-            e = self._ent(r.varint())
+            eid = r.varint()
+            e = self._ent(eid)
             flags = self._meta_flags(r)
             if e and flags is not None:
                 e["block"] = bool(flags & 0x10)
+            elif eid == self.eid and flags is not None:
+                # The server's copy of our own flags overwrites the client's: this is how the sprint the
+                # server cancelled on a hit reaches the client (DataWatcher.updateWatchedObjectsFromList).
+                self.log("selfmeta", self.stats["ticks"], flags)
+                self.sim.sprint[0, 0] = bool(flags & 0x08)
         elif pid == 0x40:
             raise ConnectionError("disconnected: " + r.string())
 
@@ -221,8 +267,7 @@ class LiveAgent:
         for e in self.ents.values():
             e["prev"] = e["pos"].copy()
             if e["inc"] > 0:
-                tgt = np.array(e["f"]) / 32.0
-                e["pos"] += (tgt - e["pos"]) / e["inc"]
+                e["pos"] += (e["tgt"] - e["pos"]) / e["inc"]
                 dy = (e["tyaw"] - e["yaw"] + 180.0) % 360.0 - 180.0
                 e["yaw"] += dy / e["inc"]
                 e["inc"] -= 1
@@ -250,8 +295,8 @@ class LiveAgent:
     def tick(self):
         for pid, r in self.conn.poll():
             self.handle(pid, r)
-        self._interpolate()
         if not self.spawned or self.eid is None:
+            self._interpolate()
             return
         env, s, st = self.env, self.sim, self.stats
         e = self.ents.get(self.opp)
@@ -280,7 +325,10 @@ class LiveAgent:
         inputs = env.motor(act)
         if self.on_inputs:
             self.on_inputs(inputs)
+        # The crosshair ray this tick is cast from: after the mouse moves, before the body does.
+        self.aim_eye = s.pos[0, 0] + np.array([0.0, 1.54 if inputs[4][0, 0] else 1.62, 0.0])
         s.step(*inputs)
+        self.aim_dir = s._look()[0, 0]
         s.pos[0, 1] = FAR
         env.hurt = np.maximum(env.hurt - 1, 0)
         env.opp_hurt = np.maximum(env.opp_hurt - 1, 0)
@@ -291,7 +339,15 @@ class LiveAgent:
             if s.ev["c_hit"][0, 0] and self.opp is not None:
                 self.conn.send(0x02, varint(self.opp) + varint(1))
                 st["attacks"] += 1
+                self.log("attack", st["ticks"], "eye", np.round(self.aim_eye, 4).tolist(), "yaw", round(float(s.yaw[0, 0]), 3),
+                         "pitch", round(float(s.pitch[0, 0]), 3), "ent", np.round(s.seen_override[0, 0], 4).tolist(),
+                         "reach", round(float(s.aim_t[0, 0]), 4), "t", round(time.time() % 3600, 2))
         block = bool(s.using[0, 0])
+        if s.ev["rclick"][0, 0] and s.ev["aim_ent"][0, 0] and self.opp is not None:
+            # Minecraft.rightClickMouse with the crosshair on a player: interact-at, interact, then use.
+            at = self.aim_eye + self.aim_dir * float(s.aim_t[0, 0]) - s.seen_override[0, 0]
+            self.conn.send(0x02, varint(self.opp) + varint(2) + struct.pack(">fff", *at))
+            self.conn.send(0x02, varint(self.opp) + varint(0))
         if block != self.sent_block:
             if block:
                 self.conn.send(0x08, struct.pack(">qB", -1, 255) + SWORD_SLOT + b"\x00\x00\x00")
@@ -306,6 +362,9 @@ class LiveAgent:
             self.conn.send(0x0B, varint(self.eid) + varint(0 if sneak else 1) + varint(0))
             self.sent_sneak = sneak
         self._send_movement()
+        # World.updateEntities moves the other players after this tick's clicks were resolved against
+        # where they stood on screen.
+        self._interpolate()
         st["ticks"] += 1
 
     def run(self, seconds=None, stop=lambda: False):
