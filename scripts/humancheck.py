@@ -22,8 +22,10 @@ TPS = 20.0
 SEED = 4242
 # metric: (low, high). Estimated from what a mouse-and-keyboard player can do at 20 ticks/s.
 LIMITS = {
-    "clicks_per_s": (1.0, 14.0),
-    "close_clicks_per_s": (3.0, 14.0),       # measured owner boxing: about 8.6/s when close in the long recording
+    "clicks_per_s": (1.0, 20.0),
+    # Owner directive: aggressive spam clicking is wanted; jitter/butterfly clicking is
+    # physically 16-20 clicks/s, so the cap sits at the tick ceiling, not the median human.
+    "close_clicks_per_s": (3.0, 20.0),       # measured owner boxing: about 8.6/s when close in the long recording
     "click_interval_cv": (0.15, None),          # a metronome has 0
     "same_interval_run_share": (None, 0.6),     # share of clicks in runs of 5+ identical gaps
     "turn_deg_per_tick_p99": (None, 45.0),
