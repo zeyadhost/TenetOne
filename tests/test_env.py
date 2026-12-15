@@ -223,9 +223,16 @@ def test_comboer_uses_persistent_wtaps_and_strafes():
     assert seen_forward_neutral and seen_strafe[0] and seen_strafe[2] and max(durations) >= 3
 
 
-def test_wtap_shape_matches_measured_retreat_curve():
-    from mcpvp.rl.env import WTAP_TARGET, wtap_shape
-    assert wtap_shape(np.array(0), np.array(WTAP_TARGET[0])) == 1.0
-    assert wtap_shape(np.array(0), np.array(WTAP_TARGET[0] + 5.0)) == 0.0
-    assert wtap_shape(np.array(13), np.array(3.0)) == 0.0
-    assert 0.0 < wtap_shape(np.array(4), np.array(0.0)) < 1.0
+def test_hitmove_shape_matches_measured_forward_recovery():
+    from mcpvp.rl.env import HITMOVE_TARGET, hitmove_shape
+    assert hitmove_shape(np.array(0), np.array(HITMOVE_TARGET[0])) == 1.0
+    assert hitmove_shape(np.array(0), np.array(HITMOVE_TARGET[0] + 5.0)) == 0.0
+    assert hitmove_shape(np.array(13), np.array(3.0)) == 0.0
+    assert 0.0 < hitmove_shape(np.array(4), np.array(0.0)) < 1.0
+
+
+def test_chain_rewards_fast_hits_more_than_slow_hits():
+    from mcpvp.rl.env import chain_shape
+    assert chain_shape(np.array(10.0)) == 1.0
+    assert chain_shape(np.array(15.0)) == 0.5
+    assert chain_shape(np.array(20.0)) == 0.0

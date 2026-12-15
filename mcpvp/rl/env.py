@@ -21,11 +21,11 @@ ACTION_DIMS = (3, 3, 2, 2, 2, 2, 2, len(YAW_BINS), len(PITCH_BINS))
 OBS_DIM = 64
 MEM = 5  # ticks of the opponent's perceived motion kept in mind
 
-# Median forward speed after landing a hit in the owner's boxing recording, blocks/s by
-# ticks since that hit: retreat for a few ticks, then re-engage. Used only as a soft style
-# prior; the policy still chooses how closely to match it.
-WTAP_TARGET = np.array([-2.24, -1.81, -1.12, -0.54, -0.22, 0.16, 0.40,
-                       0.62, 0.97, 1.63, 2.64, 3.05, 3.21])
+# Median forward speed after landing a clean hit in the owner's boxing recording, blocks/s
+# by ticks since that hit. He keeps moving forward and accelerates back into reach.
+# Used only as a soft style prior; the policy still chooses how closely to match it.
+HITMOVE_TARGET = np.array([1.98, 2.86, 3.12, 3.35, 3.57, 3.71, 3.79,
+                           3.87, 3.96, 3.97, 4.01, 3.99, 3.94])
 
 KEY_AXES = [0, 1, 2, 3]             # forward, strafe, jump, sprint
 KEY_REST = [1, 1, 0, 0]             # their values with no key held
@@ -48,7 +48,8 @@ class RewardCfg:
     # hurt immunity and small timing errors. Air misses are not paid for here: they already
     # cost the 10-tick Minecraft miss delay.
     swing: float = 0.0
-    wtap: float = 0.0           # per tick, scaled by closeness to the measured post-hit retreat/re-engage curve
+    hitmove: float = 0.0        # per tick, scaled by closeness to the measured post-hit forward-recovery curve
+    chain: float = 0.0          # per landed hit, scaled down as the gap since the previous hit grows
 
 
 @dataclass
@@ -100,12 +101,17 @@ def wrap(a):
     return (a + 180.0) % 360.0 - 180.0
 
 
-def wtap_shape(age, forward_speed):
+def hitmove_shape(age, forward_speed):
     """Soft similarity to the measured post-hit forward-speed curve, in [0,1]."""
-    valid = (age >= 0) & (age < len(WTAP_TARGET))
-    aa = np.clip(age, 0, len(WTAP_TARGET) - 1)
-    err = np.abs(forward_speed - WTAP_TARGET[aa])
+    valid = (age >= 0) & (age < len(HITMOVE_TARGET))
+    aa = np.clip(age, 0, len(HITMOVE_TARGET) - 1)
+    err = np.abs(forward_speed - HITMOVE_TARGET[aa])
     return valid * np.clip(1.0 - err / 5.0, 0.0, 1.0)
+
+
+def chain_shape(gap):
+    """1 at the ten-tick fresh-hit floor, fading to zero by a twenty-tick gap."""
+    return np.clip(1.0 - (gap - 10.0) / 10.0, 0.0, 1.0)
 
 
 class DuelEnv:
@@ -285,8 +291,11 @@ class DuelEnv:
         s, rw = self.sim, self.rw
         a = act
         hp0 = s.health.copy()
+        pos0 = s.pos.copy()
+        yaw0 = s.yaw.copy()
         new = s.step(*self.motor(a))
         ev = s.ev
+        hit_gap = s.t[:, None] - self.last_hit
         took = np.maximum(hp0 - s.health, 0) / self.rules.max_health
         gave = took[:, ::-1]
         rew = rw.damage * (gave - took)
@@ -305,10 +314,14 @@ class DuelEnv:
         far = self.prev_dist > s.reach
         if rw.swing:
             rew = rew + rw.swing * ev["c_hit"]
-        if rw.wtap:
-            yr = np.radians(s.yaw.astype(np.float64))
-            fspeed = (-np.sin(yr) * s.mot[..., 0] + np.cos(yr) * s.mot[..., 2]) * 20.0
-            rew = rew + rw.wtap * wtap_shape(s.t[:, None] - self.last_hit, fspeed)
+        if rw.hitmove:
+            yr = np.radians(yaw0.astype(np.float64))
+            disp = (s.pos - pos0) * 20.0
+            fspeed = -np.sin(yr) * disp[..., 0] + np.cos(yr) * disp[..., 2]
+            rew = rew + rw.hitmove * hitmove_shape(s.t[:, None] - self.last_hit, fspeed)
+        if rw.chain:
+            ch = rw.chain * chain_shape(hit_gap) * ev["hit"]
+            rew = rew + ch - ch[:, ::-1]
         rew = rew + rw.approach * np.where(far, np.clip(self.prev_dist - self.dist, -1, 1), 0.0)
         rew = rew + rw.aim * np.clip(1.0 - np.abs(self.yaw_err) / 30.0, 0, 1) - self.motor_cost
         # A player keeps the opponent on screen even out of reach, where pitch has no other effect.
