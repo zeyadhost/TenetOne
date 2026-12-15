@@ -300,7 +300,8 @@ class DuelEnv:
         rew[fin & (w == 1), 0] -= rw.win
         info = dict(done=fin.copy(), winner=w.copy(), length=s.t.copy(), hits=s.hits.copy(),
                     hit=ev["hit"].copy(), crit=ev["crit"].copy(), sprint_hit=ev["sprint_hit"].copy(),
-                    swing=ev["swing"].copy())
+                    swing=ev["swing"].copy(), c_hit=ev["c_hit"].copy(),
+                    close=(self.dist < s.reach + 0.5).copy())
         self._reset(fin)
         if fin.any():
             self._geom()

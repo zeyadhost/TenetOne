@@ -20,7 +20,8 @@ def _layout(n):
     return dict(obs=((n, 2, OBS_DIM), np.float32), act=((n, 2, N_ACT), np.int64), rew=((n, 2), np.float32),
                 done=((n,), np.bool_), winner=((n,), np.int8), length=((n,), np.int64),
                 hit=((n, 2), np.bool_), crit=((n, 2), np.bool_), sprint_hit=((n, 2), np.bool_),
-                swing=((n, 2), np.bool_), kind=((n,), np.int8), edge=((n,), np.int8))
+                swing=((n, 2), np.bool_), c_hit=((n, 2), np.bool_), close=((n, 2), np.bool_),
+                kind=((n,), np.int8), edge=((n,), np.int8))
 
 
 def _attach(names, n):
@@ -56,7 +57,7 @@ def _worker(conn, names, n_total, lo, hi, env_kw, seed):
                 fill_bots(env, act, A["kind"][sl], rng)
                 rew, done, info = env.step(act)
                 A["rew"][sl], A["done"][sl] = rew, done
-                for k in ("winner", "length", "hit", "crit", "sprint_hit", "swing"):
+                for k in ("winner", "length", "hit", "crit", "sprint_hit", "swing", "c_hit", "close"):
                     A[k][sl] = info[k]
                 A["obs"][sl] = env.obs()
             elif cmd == "close":
@@ -120,7 +121,7 @@ class VecDuelEnv:
         self.A["act"][:] = act
         self._all(("step", None))
         A = self.A
-        info = {k: A[k].copy() for k in ("winner", "length", "hit", "crit", "sprint_hit", "swing")}
+        info = {k: A[k].copy() for k in ("winner", "length", "hit", "crit", "sprint_hit", "swing", "c_hit", "close")}
         info["done"] = A["done"].copy()
         return A["rew"].copy(), info["done"], info
 

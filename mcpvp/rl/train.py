@@ -155,7 +155,8 @@ class Trainer:
         B = dict(obs=np.zeros((T, n, 2, OBS_DIM), np.float32), act=np.zeros((T, n, 2, len(ACTION_DIMS)), np.int64),
                  logp=np.zeros((T, n, 2), np.float32), val=np.zeros((T + 1, n, 2), np.float32),
                  rew=np.zeros((T, n, 2), np.float32), done=np.zeros((T, n), bool))
-        st = dict(ep=0, win=0, loss=0, len=0, hits=0, crit=0, sprint_hit=0, swing=0, sneak=0, block=0, turn=0.0,
+        st = dict(ep=0, win=0, loss=0, len=0, hits=0, crit=0, sprint_hit=0, swing=0, c_hit=0,
+                  close_ticks=0, close_swing=0, sneak=0, block=0, turn=0.0,
                   runs=0, run_hits=0, long_hits=0, opp_runs=0, opp_run_hits=0)
         # A combo is a run of hits landed with no hit taken in between.
         run = np.zeros((n, 2), np.int64)
@@ -196,8 +197,10 @@ class Trainer:
                 st[pre + "run_hits"] += int(run[e, side].sum())
             st["long_hits"] += int(run[ended[:, 0] & (run[:, 0] >= COMBO_HITS), 0].sum())
             run[ended] = 0
-            for key in ("hit", "crit", "sprint_hit", "swing"):
+            for key in ("hit", "crit", "sprint_hit", "swing", "c_hit"):
                 st[{"hit": "hits"}.get(key, key)] += int(info[key][:, 0].sum())
+            st["close_ticks"] += int(info["close"][:, 0].sum())
+            st["close_swing"] += int((info["swing"][:, 0] & info["close"][:, 0]).sum())
         B["val"][T] = learner_forward(env.obs())[2]
         t_col = time.time() - t0
         # GAE; an env's `done` ends the episode for both sides.
@@ -249,7 +252,11 @@ class Trainer:
                     reward_mean=float(B["rew"][m].mean()), episodes=st["ep"],
                     train_win=st["win"] / ep, train_loss=st["loss"] / ep, ep_len=st["len"] / ep,
                     hits_per_ep=st["hits"] / ep, accuracy=st["hits"] / max(st["swing"], 1),
-                    cps=st["swing"] / (T * n) * 20.0, sneak_toggles_per_s=st["sneak"] / (T * n) * 20.0,
+                    cps=st["swing"] / (T * n) * 20.0,
+                    close_cps=st["close_swing"] / max(st["close_ticks"], 1) * 20.0,
+                    close_share=st["close_ticks"] / (T * n),
+                    connect_rate=st["c_hit"] / max(st["swing"], 1),
+                    sneak_toggles_per_s=st["sneak"] / (T * n) * 20.0,
                     block_toggles_per_s=st["block"] / (T * n) * 20.0, turn_rate=st["turn"] / (T * n), crit_rate=st["crit"] / max(st["hits"], 1),
                     combo_len=st["run_hits"] / max(st["runs"], 1),
                     combo_taken_len=st["opp_run_hits"] / max(st["opp_runs"], 1),
@@ -323,7 +330,7 @@ class Trainer:
             log.write(json.dumps(m) + "\n")
             log.flush()
             if self.it % 5 == 0 or "eval" in m:
-                keys = ("it", "steps", "stage", "overall_sps", "train_win", "ep_len", "hits_per_ep", "accuracy", "cps", "combo_len", "combo_taken_len", "combo_share", "sneak_toggles_per_s", "block_toggles_per_s", "ent", "kl")
+                keys = ("it", "steps", "stage", "overall_sps", "train_win", "ep_len", "hits_per_ep", "accuracy", "cps", "close_cps", "close_share", "connect_rate", "combo_len", "combo_taken_len", "combo_share", "sneak_toggles_per_s", "block_toggles_per_s", "ent", "kl")
                 print(" ".join(f"{k}={m[k]:.3g}" if isinstance(m[k], float) else f"{k}={m[k]}" for k in keys), flush=True)
                 if "eval" in m:
                     print("  eval", {k: round(v["win"], 3) for k, v in m["eval"].items()}, "elo", m["elo"], m.get("promoted_to", ""), flush=True)
