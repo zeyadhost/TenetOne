@@ -84,6 +84,7 @@ class LiveAgent:
         s.health[0, 0] = self.health
         self.env.hurt[:] = 0
         self.env.opp_hurt[:] = 0
+        self.env.reset_motor(np.ones(1, bool))
         self.conn.send(0x06, struct.pack(">dddff?", x, y, z, yaw, pitch, False))
         self.last = None
         self.spawned = True
@@ -129,6 +130,9 @@ class LiveAgent:
             x, y, z = (x + w[0] if flags & 1 else x), (y + w[1] if flags & 2 else y), (z + w[2] if flags & 4 else z)
             yaw = yaw + float(self.sim.yaw[0, 0]) if flags & 8 else yaw
             pitch = pitch + float(self.sim.pitch[0, 0]) if flags & 16 else pitch
+            self.log("teleport", self.name, self.stats["ticks"], "sim", np.round(w, 3).tolist(), "server",
+                     [round(x, 3), round(y, 3), round(z, 3)], "mot", np.round(self.sim.mot[0, 0], 3).tolist(),
+                     "ground", bool(self.sim.on_ground[0, 0]), "sneak", self.sent_sneak, "hp", self.health)
             self._teleport(x, y, z, yaw, pitch)
         elif pid == 0x0C:
             eid = r.varint()
@@ -258,7 +262,7 @@ class LiveAgent:
         sprint = bool(s.sprint[0, 0])
         if sprint != was_sprint:
             self.conn.send(0x0B, varint(self.eid) + varint(3 if sprint else 4) + varint(0))
-        sneak = bool(a[4])
+        sneak = bool(env.sneaking[0, 0])   # what the hand actually pressed, not what the policy asked for
         if sneak != self.sent_sneak:
             self.conn.send(0x0B, varint(self.eid) + varint(0 if sneak else 1) + varint(0))
             self.sent_sneak = sneak

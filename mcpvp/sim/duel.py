@@ -17,7 +17,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from mcpvp.sim.world import NORMALS, REACH_BLOCK, Voxels, box_at
+from mcpvp.sim.world import HALF_WIDTH, NORMALS, REACH_BLOCK, Voxels, box_at
 
 F = np.float32
 _SIN = np.sin(np.arange(65536, dtype=np.float64) * np.pi * 2.0 / 65536.0).astype(F)
@@ -401,7 +401,9 @@ class DuelSim:
         if self.world is not None:
             return self._move_voxel(sneak)
         r = self.r
-        lim = r.platform_half + 0.3
+        # The hitbox half-width is a float in the game; a wall stop computed with 0.3 leaves the
+        # box 1e-8 inside the wall on the server, which then rejects fast moves along it.
+        lim = r.platform_half + HALF_WIDTH
         p, m = self.pos, self.mot
         sup = (np.abs(p[..., 0]) < lim) & (np.abs(p[..., 2]) < lim)
         ny = p[..., 1] + m[..., 1]
@@ -410,7 +412,7 @@ class DuelSim:
         nx, nz = p[..., 0] + m[..., 0], p[..., 2] + m[..., 2]
         self.collided_h = np.zeros_like(self.on_ground)
         hold = (sneak & self.on_ground) if not r.walls else np.ones_like(self.on_ground)
-        edge = (lim - 1e-3) if not r.walls else (r.platform_half - 0.3)
+        edge = (lim - 1e-3) if not r.walls else (r.platform_half - HALF_WIDTH)
         for ax, nv in ((0, nx), (2, nz)):
             c = np.clip(nv, -edge, edge)
             blk = hold & (c != nv)

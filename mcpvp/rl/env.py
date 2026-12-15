@@ -89,6 +89,10 @@ class DuelEnv:
         self.sim.reset(mask, dist=d, lat=lat, yaw_noise=self.yaw_noise)
         self.hurt[mask] = 0
         self.opp_hurt[mask] = 0
+        self.reset_motor(mask)
+
+    def reset_motor(self, mask):
+        """Hands at rest: no turn in progress, no keys held, ready to click."""
         self.turn[mask] = 0.0
         self.click_wait[mask] = 0
         self.keys[mask] = KEY_REST

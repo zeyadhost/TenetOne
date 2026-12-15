@@ -12,6 +12,7 @@ import multiprocessing as mp
 import os
 import re
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -43,7 +44,9 @@ def agent_proc(name, ckpt, seed, stop, out):
     import torch
     torch.set_num_threads(1)
     from mcpvp.live.agent import LiveAgent
-    ag = LiveAgent("127.0.0.1", PORT, name, ckpt, arena=(0.0, FLOOR_Y, 0.0), seed=seed)
+    trace = open(os.path.join(tempfile.gettempdir(), f"mcpvp-{name}.log"), "w")
+    ag = LiveAgent("127.0.0.1", PORT, name, ckpt, arena=(0.0, FLOOR_Y, 0.0), seed=seed,
+                   log=lambda *a: print(*a, file=trace, flush=True))
     out.put((name, ag.run(stop=stop.is_set)))
 
 
@@ -113,9 +116,10 @@ def main():
     for p in procs:
         p.start()
     cur = 0
-    for n in names:
-        m, cur = srv.wait_for(rf"{n} joined the game", cur)
+    for n in names:      # either may join first, so each search starts from the top of the log
+        m, end = srv.wait_for(rf"{n} joined the game")
         assert m, f"{n} did not join"
+        cur = max(cur, end)
     h, y = HALF, FLOOR_Y
     srv.cmd(f"tp AgentA -3 {y} 0")
     srv.cmd(f"tp AgentB 3 {y} 0")
