@@ -36,6 +36,10 @@ For Lunar Client, this belongs in the launch/profile **Custom JVM Arguments** fi
 `badlion-java-path` setting. The launch log must show the `-javaagent:` line as a custom JVM argument; if it says
 `Custom JVM Arguments: N/A`, the recorder is not loaded.
 
+When the agent does load, it writes `%USERPROFILE%\TenetOneRecordings\agent.log` with `agent installed`,
+`hooked Netty channel pipelines`, and later `tapped ...` lines. If Minecraft is running but no recording appears,
+send that file together with the launcher log.
+
 ## Use
 
 1. Start Minecraft 1.8.9 through that installation.

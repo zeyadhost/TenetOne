@@ -16,7 +16,11 @@ public final class RecorderAgent {
 
     public static void premain(String args, Instrumentation inst) {
         RecorderState.configure(args);
-        RecorderWindow.show();
+        try {
+            RecorderWindow.show();
+        } catch (Throwable t) {
+            RecorderState.log("status window unavailable: " + t);
+        }
         inst.addTransformer(new PipelineTransformer(), true);
         AgentHooks.start();
         Runtime.getRuntime().addShutdownHook(new Thread(new Runnable() {
@@ -24,7 +28,7 @@ public final class RecorderAgent {
                 RecorderState.shutdown();
             }
         }, "tenetone-recorder-close"));
-        System.out.println("[TenetOneRecorder] agent installed; output " + RecorderState.outputDir());
+        RecorderState.log("agent installed; output " + RecorderState.outputDir());
     }
 
     public static void agentmain(String args, Instrumentation inst) {
@@ -54,10 +58,10 @@ public final class RecorderAgent {
                 }
                 byte[] out = cls.toBytecode();
                 cls.detach();
-                System.out.println("[TenetOneRecorder] hooked Netty channel pipelines");
+                RecorderState.log("hooked Netty channel pipelines");
                 return out;
             } catch (Throwable t) {
-                System.err.println("[TenetOneRecorder] Netty hook failed: " + t);
+                RecorderState.log("Netty hook failed: " + t);
                 return null;
             }
         }

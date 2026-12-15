@@ -51,6 +51,24 @@ final class RecorderState {
         return dir;
     }
 
+    static void log(String text) {
+        String line = "[TenetOneRecorder] " + text;
+        System.out.println(line);
+        synchronized (LOCK) {
+            try {
+                dir.mkdirs();
+                BufferedWriter log = new BufferedWriter(new FileWriter(new File(dir, "agent.log"), true));
+                try {
+                    log.write(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(new Date()) + " " + text);
+                    log.newLine();
+                } finally {
+                    log.close();
+                }
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
     static boolean isRecording() {
         return RECORDING.get();
     }

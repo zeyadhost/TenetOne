@@ -82,7 +82,7 @@ public final class AgentHooks {
                 p.addBefore("encoder", "tenetone.out", tap.outbound());
                 tap.opened(p);
                 TAPS.put(p, tap);
-                System.out.println("[TenetOneRecorder] tapped " + p.channel() + " handlers=" + names);
+                RecorderState.log("tapped " + p.channel() + " handlers=" + names);
                 return;
             }
             repositionAfterCodecInsertion(p, names, "decompress", "tenetone.in", "decoder");
