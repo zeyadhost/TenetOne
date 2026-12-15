@@ -52,3 +52,9 @@ def test_boxing_recording_uses_open_rules():
     head = dict(v=1, name="Human", arena=[0.0, 4.0, 0.0], half=8, mode="boxing")
     rp = Replay(head)
     assert rp.rules.open and not rp.rules.damage_enabled
+
+
+def test_agent_recording_uses_generic_open_rules_without_arena():
+    head = dict(v=1, name="Human", source="client-java-agent")
+    rp = Replay(head)
+    assert rp.rules.open and rp.rules.damage_enabled and rp.rules.max_ticks >= 10**8

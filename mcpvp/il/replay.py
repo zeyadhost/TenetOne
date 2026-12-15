@@ -47,9 +47,16 @@ class Replay(LiveAgent):
     """The recorded player's client, re-run tick by tick from their packets."""
 
     def __init__(self, head, human=None):
-        rules = Rules(open=True, damage_enabled=False, max_ticks=2400) if head.get("mode") == "boxing" else None
-        super().__init__(None, 0, head["name"], None, arena=head["arena"], rules=rules, conn=_NoSocket(),
-                         n=len(CANDIDATES), human=human or HumanCfg())
+        if head.get("mode") == "boxing":
+            rules = Rules(open=True, damage_enabled=False, max_ticks=2400)
+        elif head.get("source") == "client-java-agent":
+            # Real-server recordings have no referee arena; keep world coordinates and use the
+            # unrestricted flat-ground approximation until a terrain-aware converter exists.
+            rules = Rules(open=True, damage_enabled=True, max_ticks=10**9)
+        else:
+            rules = None
+        super().__init__(None, 0, head["name"], None, arena=head.get("arena", (0.0, 0.0, 0.0)),
+                         rules=rules, conn=_NoSocket(), n=len(CANDIDATES), human=human or HumanCfg())
         if float(head.get("half", self.rules.platform_half)) != self.rules.platform_half:
             raise ValueError("recording was made in a different arena size than the simulator rules")
         self.sneak = self.block = self.sprint = False

@@ -338,6 +338,7 @@ training logs because `runs/` is git-ignored.
 | [`mcpvp/live/agent.py`](mcpvp/live/agent.py) | Live protocol-47 combat client |
 | [`mcpvp/live/bridge.py`](mcpvp/live/bridge.py) | Live protocol bridging client |
 | [`mcpvp/live/record.py`](mcpvp/live/record.py) | Local packet recorder used for human-play recordings |
+| [`agent/recorder/`](agent/recorder/) | Java-agent real-server packet recorder for Minecraft 1.8.9 clients |
 | [`mcpvp/il/replay.py`](mcpvp/il/replay.py) | Reconstructs per-tick actions from recorded human packets |
 | [`scripts/`](scripts/) | Training evaluation, live duels, live bridging, play-against-it entrypoint |
 | [`harness/java/Golden.java`](harness/java/Golden.java) | Real-server-class golden trace harness |

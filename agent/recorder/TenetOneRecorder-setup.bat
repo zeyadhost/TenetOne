@@ -1,0 +1,20 @@
+@echo off
+setlocal
+set DEST=%USERPROFILE%\TenetOneRecorder
+set OUT=%USERPROFILE%\TenetOneRecordings
+if not exist "%DEST%" mkdir "%DEST%"
+if not exist "%OUT%" mkdir "%OUT%"
+copy /Y "%~dp0tenetone-recorder-agent.jar" "%DEST%\tenetone-recorder-agent.jar" >nul
+echo TenetOne recorder installed.
+echo.
+echo In Minecraft Launcher:
+echo   Installations -^> edit your 1.8.9 profile -^> More Options -^> JVM Arguments
+echo.
+echo Add this argument without deleting -Xmx:
+echo   -javaagent:%DEST%\tenetone-recorder-agent.jar
+echo.
+echo Then start Minecraft. The recorder window appears and records automatically when you join a server.
+echo Output folder: %OUT%
+echo.
+pause
+start "" "%OUT%"
