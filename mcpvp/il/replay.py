@@ -142,6 +142,7 @@ class Replay(LiveAgent):
                 s.pos[:, 0] = pos
                 s.on_ground[:, 0] = ground
         s.sprint[:, 0] = self.sprint
+        s.sprint_attr[:, 0] = self.sprint   # this constraint comes from the client sprint packet, not metadata
         s.pos[:, 1] = FAR
         env.hurt = np.maximum(env.hurt - 1, 0)
         env.opp_hurt = np.maximum(env.opp_hurt - 1, 0)

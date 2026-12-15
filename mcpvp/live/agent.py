@@ -30,6 +30,7 @@ JUMP_FP = 8 * 32     # an entity teleport further than this (1/32 block) is a co
 REST = (1, 1, 0, 0, 0, 0, 0, len(YAW_BINS) // 2, len(PITCH_BINS) // 2)   # no keys, no click, mouse still
 BRAND, LOCALE, VIEW_DISTANCE, SKIN_PARTS = "vanilla", "en_US", 12, 0x7F   # vanilla client defaults
 SWORD_SLOT = struct.pack(">hbhb", 276, 1, 0, 0)   # diamond sword, count 1, no NBT
+SPRINT_MODIFIER_UUID = bytes.fromhex("662a6b8dda3e4c1c881396ea6097278d")
 
 
 class _LiveEnv(DuelEnv):
@@ -274,6 +275,20 @@ class LiveAgent:
                 # server cancelled on a hit reaches the client (DataWatcher.updateWatchedObjectsFromList).
                 self.log("selfmeta", self.stats["ticks"], flags)
                 self.sim.sprint[0, 0] = bool(flags & 0x08)
+        elif pid == 0x20:
+            # Entity properties. A movement-speed snapshot replaces all of its modifiers;
+            # Paper sends these for the sprint modifier, and a vanilla client applies them.
+            eid = r.varint()
+            for _ in range(r.take("i")):
+                name = r.string()
+                r.take("d")
+                sprint_mod = False
+                for _ in range(r.varint()):
+                    uuid, _amount, op = r.take("16sdb")
+                    sprint_mod |= uuid == SPRINT_MODIFIER_UUID and op == 2
+                if eid == self.eid and name in ("generic.movementSpeed", "generic.movement_speed"):
+                    self.sim.sprint_attr[0, 0] = sprint_mod
+                    self.log("selfattr", self.stats["ticks"], sprint_mod)
         elif pid == 0x40:
             raise ConnectionError("disconnected: " + r.string())
         else:

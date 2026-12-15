@@ -85,7 +85,8 @@ class DuelSim:
         self.pos, self.mot = z(3), z(3)
         self.yaw, self.pitch = z(dt=F), z(dt=F)
         self.on_ground = z(dt=bool)
-        self.sprint = z(dt=bool)          # client sprint flag
+        self.sprint = z(dt=bool)          # client sprint flag (data watcher)
+        self.sprint_attr = z(dt=bool)     # sprinting speed modifier; self metadata can change the flag without it
         self.fed = np.ones((n, 2), bool)  # FoodStats.getFoodLevel() > 6: sprinting allowed
         self.air_sprint = z(dt=bool)      # sprint flag baked into jumpMovementFactor
         self.sent_sprint = z(dt=bool)     # EntityPlayerSP.serverSprintState
@@ -174,7 +175,7 @@ class DuelSim:
         self.yaw[m, 1] = face + 180.0 + noise[:, 1]
         self.h_yaw[m] = self.yaw[m][:, :, None]
         self.pitch[m] = 0
-        for a in (self.sprint, self.air_sprint, self.sent_sprint, self.srv_sprint, self.fresh, self.using, self.collided_h,
+        for a in (self.sprint, self.sprint_attr, self.air_sprint, self.sent_sprint, self.srv_sprint, self.fresh, self.using, self.collided_h,
                   self.h_fall, self.h_block, self.q_attack, self.q_vel_f):
             a[m] = False
         self.on_ground[m] = True
@@ -308,6 +309,7 @@ class DuelSim:
         self.mot[slow, 0] *= 0.6
         self.mot[slow, 2] *= 0.6
         self.sprint[slow] = False
+        self.sprint_attr[slow] = False
         # rightClickMouse fires on a fresh press, or while held once the delay has run out.
         rclick = can & use & (~self.prev_use | (self.use_delay == 0))
         self.use_delay[rclick] = r.use_delay
@@ -329,9 +331,12 @@ class DuelSim:
         tap = self.on_ground & ~sneak & ~was_fwd & is_fwd & ~self.sprint & ~self.using
         arm = tap & (self.sprint_toggle <= 0) & ~sprint_key
         self.sprint_toggle[arm] = 7
-        self.sprint |= tap & ~arm & self.fed
-        self.sprint |= is_fwd & ~self.using & sprint_key & self.fed
-        self.sprint &= ~(~is_fwd | self.collided_h | ~self.fed)
+        start = (tap & ~arm & self.fed) | (is_fwd & ~self.using & sprint_key & self.fed & ~self.sprint)
+        self.sprint[start] = True
+        self.sprint_attr[start] = True
+        stop = self.sprint & (~is_fwd | self.collided_h | ~self.fed)
+        self.sprint[stop] = False
+        self.sprint_attr[stop] = False
         self.prev_fwd = mf
         # --- EntityLivingBase.onLivingUpdate
         self.jump_ticks = np.maximum(self.jump_ticks - 1, 0)
@@ -345,7 +350,7 @@ class DuelSim:
         self.jump_ticks = np.where(j, 10, np.where(jump, self.jump_ticks, 0))
         ms, mf = ms * F(0.98), mf * F(0.98)
         # --- moveEntityWithHeading
-        speed = np.where(self.sprint, SPRINT_SPEED, F(0.1)).astype(F)
+        speed = np.where(self.sprint_attr, SPRINT_SPEED, F(0.1)).astype(F)
         fr = np.where(self.on_ground, F(0.6) * F(0.91), F(0.91)).astype(F)
         acc = np.where(self.on_ground, speed * (F(0.16277136) / (fr * fr * fr)),
                        np.where(self.air_sprint, AIR_SPRINT, F(0.02))).astype(F)

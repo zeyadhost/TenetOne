@@ -1,7 +1,7 @@
 import numpy as np
 
 from mcpvp.rl.env import ACTION_DIMS, BOTS, OBS_DIM, PITCH_BINS, YAW_BINS, DuelEnv, HumanCfg, bot_actions
-from mcpvp.sim.duel import Rules
+from mcpvp.sim.duel import DuelSim, Rules
 
 
 def _run(env, kinds, ticks, seed=0):
@@ -57,6 +57,26 @@ def _act(n, **kw):
     for k, v in kw.items():
         a[..., int(k[1:])] = v
     return a
+
+
+def test_metadata_sprint_flag_does_not_apply_speed_modifier():
+    # Entity data writes only the shared sprint flag. EntityLivingBase.setSprinting is
+    # what adds/removes the speed modifier, and metadata never calls it.
+    def step_with_attr(attr):
+        sim = DuelSim(1, Rules(walls=True))
+        sim.reset(np.array([True]))
+        sim.sprint[0, 0] = True
+        sim.sprint_attr[0, 0] = attr
+        z = lambda v: np.full((1, 2), v, np.float32)
+        b = lambda v: np.full((1, 2), v, bool)
+        sim.step(z(1), z(0), b(False), b(True), b(False), b(False), b(False),
+                 np.zeros((1, 2), np.float32), np.zeros((1, 2), np.float32))
+        return sim.pos[0, 0].copy(), bool(sim.sprint_attr[0, 0])
+
+    without, kept_off = step_with_attr(False)
+    with_attr, _ = step_with_attr(True)
+    assert kept_off is False
+    assert abs(float(without[2] - with_attr[2])) > 0.02
 
 
 def test_mouse_turn_rate_ramps_instead_of_jumping():
