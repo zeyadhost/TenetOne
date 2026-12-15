@@ -25,7 +25,8 @@ PATCH_LAYERS = (FLOOR_Y, FLOOR_Y + 1)
 PARK = (-18, FLOOR_Y, -18)        # cell holding up the unused second player
 VOID_Y = -4.0
 AXES = np.array([[0, 1], [0, -1], [2, 1], [2, -1]])   # (axis, sign) of the four bridge directions
-OBS_DIM = 37 + len(PATCH_LAYERS) * (2 * PATCH + 1) ** 2
+MOTOR_OBS = 4                     # the hand's current turn rate (yaw, pitch) and held movement keys
+OBS_DIM = 37 + len(PATCH_LAYERS) * (2 * PATCH + 1) ** 2 + MOTOR_OBS
 
 
 @dataclass
@@ -42,6 +43,13 @@ class BridgeCfg:
     # change where practice starts; evaluation uses plain starts.
     edge_start: float = 0.0       # at the lip of the start platform, back to the goal, looking down
     partial_start: float = 0.0    # on the end of a partly built bridge
+    # The same hand as the duel (mcpvp.rl.env.HumanCfg): the mouse has inertia and noise, and keys
+    # sometimes land a tick late. All zero is the exact, machine-like hand.
+    mouse_lag: float = 1.0        # share of the gap to the wanted turn rate closed each tick
+    mouse_noise: float = 0.0      # std of the turn-rate error, as a fraction of the turn rate
+    key_jitter: float = 0.0       # chance a key press or release lands one tick (50 ms) late
+    jerk_cost: float = 0.0        # per degree/tick of change in turn rate
+    key_cost: float = 0.0         # per movement, jump, sprint or sneak key changing state
 
 
 class BridgeEnv:
@@ -58,6 +66,9 @@ class BridgeEnv:
         self.gap = np.zeros(n, np.int64)
         self.front = np.zeros(n, np.int64)        # furthest lane cell toward the goal, in goal-ward cells
         self.sneak = np.zeros(n, bool)
+        self.turn = np.zeros((n, 2))              # turn rate the hand is at, degrees per tick
+        self.keys = np.zeros((n, 5), np.int64)    # forward, strafe (-1..1), jump, sprint, sneak as held
+        self.motor_cost = np.zeros(n)
         self.prev_d = np.zeros(n)
         self.placed = np.zeros(n, np.int64)
         self._reset(np.ones(n, bool))
@@ -120,6 +131,8 @@ class BridgeEnv:
         s.bb_lo[m], s.bb_hi[m] = box_at(s.pos[m])
         s.yaw[m, 0], s.pitch[m, 0] = yaw, pitch
         self.sneak[m] = False
+        self.turn[m] = 0.0
+        self.keys[m] = 0
         self.placed[m] = 0
         self.prev_d[m] = self._goal_dist()[m]
 
@@ -194,11 +207,29 @@ class BridgeEnv:
             cells[..., 1] = layer
             cells[..., 2] = feet[:, None, 2] + off[None, :, 1]
             patches.append(s.world.solid(self.ar, cells))
-        o = np.concatenate([flat, side, acell, gdir] + patches, -1).astype(np.float32)
+        hand = np.stack([self.turn[:, 0] / 45.0, self.turn[:, 1] / 20.0, self.keys[:, 0], self.keys[:, 1]], -1)
+        o = np.concatenate([flat, side, acell, gdir] + patches + [hand], -1).astype(np.float32)
         assert o.shape[-1] == OBS_DIM
         return o
 
     # -------------------------------------------------------------------- step
+    def motor(self, act):
+        """Pass chosen actions (n, 10) through the hand; returns the DuelSim.step inputs of player 0."""
+        c, rng = self.cfg, self.rng
+        want = np.stack([YAW_BINS[act[:, 7]], PITCH_BINS[act[:, 8]]], -1).astype(np.float64)
+        new = self.turn + c.mouse_lag * (want - self.turn)
+        jerk = np.abs(new - self.turn).sum(-1)
+        self.turn = new
+        out = new * (1.0 + c.mouse_noise * rng.standard_normal(new.shape))
+        chosen = np.stack([act[:, 0] - 1, act[:, 1] - 1, act[:, 2], act[:, 3], act[:, 4]], -1)
+        late = rng.random(chosen.shape) < c.key_jitter
+        keys = np.where(late, self.keys, chosen)
+        self.motor_cost = c.jerk_cost * jerk + c.key_cost * (keys != self.keys).sum(-1)
+        self.keys = keys
+        self.sneak = keys[:, 4] == 1
+        return (keys[:, 0], keys[:, 1], keys[:, 2] == 1, keys[:, 3] == 1, self.sneak, act[:, 5] == 1,
+                act[:, 6] == 1, out[:, 0].astype(np.float32), out[:, 1].astype(np.float32))
+
     def step(self, act):
         """act: int array (n, 10). Returns reward (n,), done (n,), info."""
         s, c, n = self.sim, self.cfg, self.n
@@ -206,13 +237,10 @@ class BridgeEnv:
         def two(x, idle=0):   # the parked player gets the idle value
             return np.stack([x, np.full(n, idle, x.dtype)], 1)
 
-        self.sneak = act[:, 4] == 1
-        s.step(two(act[:, 0] - 1), two(act[:, 1] - 1), two(act[:, 2] == 1), two(act[:, 3] == 1), two(self.sneak),
-               two(act[:, 5] == 1), two(act[:, 6] == 1), two(YAW_BINS[act[:, 7]]), two(PITCH_BINS[act[:, 8]]),
-               slot=two(act[:, 9].astype(np.int8)))
+        s.step(*[two(x) for x in self.motor(act)], slot=two(act[:, 9].astype(np.int8)))
         put = s.ev["place"][:, 0]
         self.placed += put
-        rew = np.full(n, c.tick)
+        rew = c.tick - self.motor_cost
         e = np.flatnonzero(put)
         if len(e):
             new = self._front(e)

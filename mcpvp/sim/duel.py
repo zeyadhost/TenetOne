@@ -234,6 +234,7 @@ class DuelSim:
             shape = self.pos.shape[:2]
             self.aim_block = bh.reshape(shape)
             self.aim_cell, self.aim_side = cell.reshape(shape + (3,)), side.reshape(shape)
+            self.aim_pt = pt.reshape(shape + (3,))
             self.aim_dist = np.where(bh, np.sqrt(((pt - e) ** 2).sum(-1)), REACH_BLOCK).reshape(shape)
             hit = (tmax >= tmin) & (tmax >= 0) & (t_ent <= self.reach) & (t_ent < self.aim_dist)
             self.aim_block &= ~hit

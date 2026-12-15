@@ -18,7 +18,7 @@ import torch
 import yaml
 
 from mcpvp.rl.bridge import ACTION_DIMS, OBS_DIM, BridgeCfg, BridgeEnv
-from mcpvp.rl.model import Policy
+from mcpvp.rl.model import Policy, fit_obs
 
 INFO = ("success", "fell", "length", "gap", "placed", "front")
 
@@ -140,7 +140,10 @@ class BridgeTrainer:
         ck = sorted(glob.glob(os.path.join(self.dir, "ckpt_*.pt")))
         if ck:
             s = torch.load(ck[-1], map_location=self.dev, weights_only=False)
-            self.policy.load_state_dict(s["model"]); self.opt.load_state_dict(s["opt"])
+            state, widened = fit_obs(s["model"], OBS_DIM)
+            self.policy.load_state_dict(state)
+            if not widened:      # the optimiser's moments are shaped like the old input layer
+                self.opt.load_state_dict(s["opt"])
             self.scaler.load_state_dict(s["scaler"])
             self.it, self.steps, self.stage_i = s["it"], s["steps"], s["stage"]
             print(f"resumed {ck[-1]} it={self.it}", flush=True)

@@ -74,6 +74,7 @@ class LiveAgent:
         self.sim.server_enabled = False
         self.sim.seen_override = np.zeros((n, 2, 3))
         self.conn = conn or Connection(host, port, name)
+        self.park = FAR
         self.eid = None
         self.spawned = False
         self.respawn_in = 0
@@ -104,7 +105,7 @@ class LiveAgent:
             s.on_ground[0, 0] = False   # a new Entity is not on the ground until its first move lands it
             self.last = None
         s.pos[0, 0] = np.array([x, y, z]) - self.origin
-        s.pos[0, 1] = FAR
+        s.pos[0, 1] = self.park
         s.yaw[0, 0], s.pitch[0, 0] = yaw, np.clip(pitch, -90.0, 90.0)
         for ax in range(3):
             if not rel >> ax & 1:
@@ -273,6 +274,11 @@ class LiveAgent:
                 self.sim.sprint[0, 0] = bool(flags & 0x08)
         elif pid == 0x40:
             raise ConnectionError("disconnected: " + r.string())
+        else:
+            self._other(pid, r)
+
+    def _other(self, pid, r):
+        """Packets this kind of player has no use for."""
 
     def _interpolate(self):
         for e in self.ents.values():
@@ -320,7 +326,35 @@ class LiveAgent:
                 # EntityLivingBase.onDeathUpdate removes the body; a removed entity is not ticked and sends nothing.
                 self._interpolate()
                 return
-        env, s, st = self.env, self.sim, self.stats
+        s, st = self.sim, self.stats
+        was_sprint = bool(s.sent_sprint[0, 0])
+        inputs, extra = self._decide()
+        if self.on_inputs:
+            self.on_inputs(inputs)
+        # The crosshair ray this tick is cast from: after the mouse moves, before the body does.
+        self.aim_eye = s.pos[0, 0] + np.array([0.0, 1.54 if inputs[4][0, 0] else 1.62, 0.0])
+        s.step(*inputs, **extra)
+        self.aim_dir = s._look()[0, 0]
+        s.pos[0, 1] = self.park
+        # Same packet order as Minecraft.runTick: clicks, then item use, then movement.
+        self._click_packets()
+        self._use_packets()
+        sprint = bool(s.sprint[0, 0])
+        if sprint != was_sprint:
+            self.conn.send(0x0B, varint(self.eid) + varint(3 if sprint else 4) + varint(0))
+        sneak = bool(inputs[4][0, 0])   # what the hand actually pressed, not what the policy asked for
+        if sneak != self.sent_sneak:
+            self.conn.send(0x0B, varint(self.eid) + varint(0 if sneak else 1) + varint(0))
+            self.sent_sneak = sneak
+        self._send_movement()
+        # World.updateEntities moves the other players after this tick's clicks were resolved against
+        # where they stood on screen.
+        self._interpolate()
+        st["ticks"] += 1
+
+    def _decide(self):
+        """What the hands do this tick: the simulator's inputs and any extra keyword inputs."""
+        env, s = self.env, self.sim
         e = self.ents.get(self.opp)
         if e:
             env.live = dict(pos=e["pos"] - self.origin, prev=e["prev"] - self.origin, yaw=e["yaw"],
@@ -344,18 +378,13 @@ class LiveAgent:
         self.settle = max(self.settle - 1, 0)
         act[0, 0] = a
         act[0, 1] = REST
-        was_sprint = bool(s.sent_sprint[0, 0])
         inputs = env.motor(act)
-        if self.on_inputs:
-            self.on_inputs(inputs)
-        # The crosshair ray this tick is cast from: after the mouse moves, before the body does.
-        self.aim_eye = s.pos[0, 0] + np.array([0.0, 1.54 if inputs[4][0, 0] else 1.62, 0.0])
-        s.step(*inputs)
-        self.aim_dir = s._look()[0, 0]
-        s.pos[0, 1] = FAR
         env.hurt = np.maximum(env.hurt - 1, 0)
         env.opp_hurt = np.maximum(env.opp_hurt - 1, 0)
-        # Same packet order as Minecraft.runTick: clicks, then item use, then movement.
+        return inputs, {}
+
+    def _click_packets(self):
+        s, st = self.sim, self.stats
         if s.ev["swing"][0, 0]:
             self.conn.send(0x0A)
             st["swings"] += 1
@@ -365,6 +394,9 @@ class LiveAgent:
                 self.log("attack", st["ticks"], "eye", np.round(self.aim_eye, 4).tolist(), "yaw", round(float(s.yaw[0, 0]), 3),
                          "pitch", round(float(s.pitch[0, 0]), 3), "ent", np.round(s.seen_override[0, 0], 4).tolist(),
                          "reach", round(float(s.aim_t[0, 0]), 4), "t", round(time.time() % 3600, 2))
+
+    def _use_packets(self):
+        s = self.sim
         block = bool(s.using[0, 0])
         if s.ev["rclick"][0, 0] and s.ev["aim_ent"][0, 0] and self.opp is not None:
             # Minecraft.rightClickMouse with the crosshair on a player: interact-at, interact, then use.
@@ -377,18 +409,6 @@ class LiveAgent:
             else:
                 self.conn.send(0x07, struct.pack(">bqb", 5, 0, 0))
             self.sent_block = block
-        sprint = bool(s.sprint[0, 0])
-        if sprint != was_sprint:
-            self.conn.send(0x0B, varint(self.eid) + varint(3 if sprint else 4) + varint(0))
-        sneak = bool(env.sneaking[0, 0])   # what the hand actually pressed, not what the policy asked for
-        if sneak != self.sent_sneak:
-            self.conn.send(0x0B, varint(self.eid) + varint(0 if sneak else 1) + varint(0))
-            self.sent_sneak = sneak
-        self._send_movement()
-        # World.updateEntities moves the other players after this tick's clicks were resolved against
-        # where they stood on screen.
-        self._interpolate()
-        st["ticks"] += 1
 
     def run(self, seconds=None, stop=lambda: False):
         nxt, end = time.perf_counter(), None if seconds is None else time.time() + seconds
