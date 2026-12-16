@@ -436,6 +436,56 @@ def _comboer_state(env: DuelEnv, side: int, rng: np.random.Generator):
     return st
 
 
+_REPLAY_CACHE = None
+
+
+def _replay_data():
+    """Recorded human key sequences: movement keys and click timing from real fights.
+
+    Aim is NOT replayed — a recorded turn rate is meaningless against a new opponent,
+    so the replay opponent aims live like the other scripted bots. What transfers is
+    how a real player's feet move: strafe bursts, w-tap interruptions, jump timing.
+    """
+    global _REPLAY_CACHE
+    if _REPLAY_CACHE is None:
+        import os
+        here = os.path.dirname(os.path.abspath(__file__))
+        for path in (os.environ.get("MCPVP_REPLAY_NPZ", ""),
+                     os.path.join(here, "..", "..", "data", "human2.npz"),
+                     os.path.join(here, "..", "..", "data", "human.npz")):
+            if path and os.path.exists(path):
+                d = np.load(path)
+                act, valid = d["act"], d["valid"] & (d["act"][:, 0] >= 0)
+                _REPLAY_CACHE = dict(act=act, valid=valid, n=len(valid))
+                break
+        else:
+            _REPLAY_CACHE = dict(act=np.zeros((1, 9), np.int64), valid=np.zeros(1, bool), n=1)
+    return _REPLAY_CACHE
+
+
+def _replay_state(env: DuelEnv, side: int, rng: np.random.Generator):
+    """Per-env playback state: sequence position, mirror flag, last valid keys."""
+    allst = getattr(env, "_replay_state", None)
+    if allst is None or side not in allst or allst[side]["pos"].shape[0] != env.n:
+        if allst is None:
+            allst = {}
+            env._replay_state = allst
+        rd = _replay_data()
+        allst[side] = dict(pos=rng.integers(0, rd["n"], env.n),
+                           mirror=rng.random(env.n) < 0.5,
+                           last=np.zeros((env.n, 9), np.int64),
+                           prev_t=np.full(env.n, 10**9, np.int64))
+    st = allst[side]
+    new = env.sim.t < st["prev_t"]
+    if new.any():
+        rd = _replay_data()
+        st["pos"][new] = rng.integers(0, rd["n"], int(new.sum()))
+        st["mirror"][new] = rng.random(int(new.sum())) < 0.5
+        st["last"][new] = 0
+    st["prev_t"] = env.sim.t.copy()
+    return st
+
+
 def bot_actions(kind: str, env: DuelEnv, side: int, rng: np.random.Generator):
     n = env.n
     a = np.zeros((n, 9), np.int64)
@@ -490,6 +540,27 @@ def bot_actions(kind: str, env: DuelEnv, side: int, rng: np.random.Generator):
         st["click_wait"][can_click] = rng.integers(0, 3, int(can_click.sum()))
         st["click_wait"] = np.where(can_click, st["click_wait"], np.maximum(st["click_wait"] - 1, 0))
         a[:, 2] = close & (rng.random(n) < 0.005)
+    if kind == "replay":
+        rd = _replay_data()
+        st = _replay_state(env, side, rng)
+        pos = st["pos"] % rd["n"]
+        raw = rd["act"][pos].copy()          # (n, 9) recorded keys for this tick
+        valid = rd["valid"][pos]
+        # invalid ticks (lag, unmodeled physics in conversion): hold the last valid keys
+        raw[~valid] = st["last"][~valid]
+        st["last"] = raw.copy()
+        a[:, 0] = raw[:, 0]
+        a[:, 1] = raw[:, 1]
+        a[:, 2] = raw[:, 2]
+        a[:, 3] = raw[:, 3]
+        a[:, 4] = raw[:, 4]
+        # mirror: flip strafe and yaw sign so sequences can't be memorized one way
+        mir = st["mirror"]
+        a[mir, 1] = np.where(raw[mir, 1] == 0, 2, np.where(raw[mir, 1] == 2, 0, 1))
+        # click timing replayed, but only swing when the opponent is actually near:
+        # air swings at nothing are noise, and the hand model turns attempts into swings
+        a[:, 5] = (raw[:, 5] == 1) & (env.dist[:, side] < 4.5)
+        st["pos"] = pos + 1
     if kind == "strafer":
         phase = ((env.sim.t // 12) + np.arange(n)) % 3
         a[:, 1] = np.where(close, phase, 1)
