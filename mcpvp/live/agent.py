@@ -178,6 +178,7 @@ class LiveAgent:
             # Window transaction: vanilla sends back every one the server did not accept.
             window, action, accepted = r.take("bh?")
             if not accepted:
+                self.log("transaction", self.stats["ticks"], action)
                 self.conn.send(0x0F, struct.pack(">bh?", window, action, True))
         elif pid == 0x06:
             hp = r.take("f")
@@ -215,7 +216,9 @@ class LiveAgent:
         elif pid == 0x12:
             eid = r.varint()
             if eid == self.eid:
-                self.sim.mot[0, 0] = np.array(r.take("hhh")) / 8000.0
+                vel = np.array(r.take("hhh")) / 8000.0
+                self.log("vel", self.stats["ticks"], np.round(vel, 5).tolist(), "before", np.round(self.sim.mot[0, 0], 5).tolist())
+                self.sim.mot[0, 0] = vel
         elif pid == 0x13:
             for _ in range(r.varint()):
                 eid = r.varint()
@@ -325,9 +328,12 @@ class LiveAgent:
         self.pos_ticks = 0 if moved else self.pos_ticks + 1
         self.last = (w.copy() if moved else self.last[0], yaw, pitch)
 
-    def tick(self):
+    def pump(self):
         for pid, r in self.conn.poll():
             self.handle(pid, r)
+
+    def tick(self):
+        self.pump()
         if not self.spawned or self.eid is None:
             self._interpolate()
             return
@@ -358,6 +364,7 @@ class LiveAgent:
         self._use_packets()
         sprint = bool(s.sprint[0, 0])
         if sprint != was_sprint:
+            self.log("sprintpkt", self.stats["ticks"], sprint, "attr", bool(s.sprint_attr[0, 0]))
             self.conn.send(0x0B, varint(self.eid) + varint(3 if sprint else 4) + varint(0))
         sneak = bool(inputs[4][0, 0])   # what the hand actually pressed, not what the policy asked for
         if sneak != self.sent_sneak:
@@ -402,7 +409,11 @@ class LiveAgent:
         inputs = env.motor(act)
         env.hurt = np.maximum(env.hurt - 1, 0)
         env.opp_hurt = np.maximum(env.opp_hurt - 1, 0)
-        return inputs, {}
+        # MC-69459: the server can leave the sprint flag on while removing the speed
+        # attribute. If a hit both slows us and lets the held sprint key restore that
+        # attribute silently, Grim only sees the old stop state. Spend one tick not
+        # re-sprinting so the client sends the real stop/start pair instead.
+        return inputs, {"hit_sprint_gap": s.sprint & ~s.sprint_attr}
 
     def _click_packets(self):
         s, st = self.sim, self.stats
@@ -436,10 +447,14 @@ class LiveAgent:
         while not stop() and (end is None or time.time() < end):
             self.tick()
             nxt += TICK
-            delay = nxt - time.perf_counter()
-            if delay > 0:
-                time.sleep(delay)
-            else:
+            # Vanilla runs queued network tasks on render frames, not once per game tick. Keep
+            # answering transactions and applying server state through the 50 ms tick instead of
+            # quantizing packet receipt to movement boundaries.
+            while (delay := nxt - time.perf_counter()) > 0:
+                time.sleep(min(0.0125, delay))
+                if nxt - time.perf_counter() > 0.002:
+                    self.pump()
+            if delay <= 0:
                 nxt = time.perf_counter()   # fell behind; do not burst to catch up
         self.conn.close()
         return self.stats

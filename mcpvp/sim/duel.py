@@ -264,10 +264,13 @@ class DuelSim:
         return placed
 
     # ------------------------------------------------------------------- step
-    def step(self, fwd, strafe, jump, sprint_key, sneak, attack, use, dyaw, dpitch, slot=None):
+    def step(self, fwd, strafe, jump, sprint_key, sneak, attack, use, dyaw, dpitch, slot=None, hit_sprint_gap=None):
         """One 50 ms tick. Inputs are (N,2); fwd/strafe in {-1,0,1}; dyaw/dpitch in degrees.
 
         `slot` selects the hotbar item (0 sword, 1 blocks); None keeps the current one.
+        `hit_sprint_gap` is a live-client hand constraint: after a connected hit, do not
+        re-sprint until the next tick. It resolves the vanilla metadata/attribute desync
+        where the server has removed sprint speed but the client sprint flag still reads true.
         """
         r, t, ar = self.r, self.t, self._ar
         slot3 = np.broadcast_to((t % HIST)[:, None, None], (self.n, 2, 1))
@@ -331,7 +334,8 @@ class DuelSim:
         tap = self.on_ground & ~sneak & ~was_fwd & is_fwd & ~self.sprint & ~self.using
         arm = tap & (self.sprint_toggle <= 0) & ~sprint_key
         self.sprint_toggle[arm] = 7
-        start = (tap & ~arm & self.fed) | (is_fwd & ~self.using & sprint_key & self.fed & ~self.sprint)
+        resprint_block = np.zeros((self.n, 2), bool) if hit_sprint_gap is None else hit_sprint_gap.astype(bool)
+        start = ((tap & ~arm & self.fed) | (is_fwd & ~self.using & sprint_key & self.fed & ~self.sprint)) & ~(c_hit & resprint_block)
         self.sprint[start] = True
         self.sprint_attr[start] = True
         stop = self.sprint & (~is_fwd | self.collided_h | ~self.fed)

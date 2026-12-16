@@ -1,7 +1,7 @@
 import numpy as np
 
 from mcpvp.rl.env import ACTION_DIMS, BOTS, OBS_DIM, PITCH_BINS, YAW_BINS, DuelEnv, HumanCfg, bot_actions
-from mcpvp.sim.duel import DuelSim, Rules
+from mcpvp.sim.duel import HIST, DuelSim, Rules
 
 
 def _run(env, kinds, ticks, seed=0):
@@ -113,6 +113,31 @@ def test_weighted_click_gaps_support_irregular_spam_clicking():
     cps = clicks / (400 * 512 * 2) * 20.0
     assert 15.5 < cps < 18.0
     assert env.click_wait.max() <= 3
+
+
+def test_hit_sprint_gap_exposes_stop_packet_in_attribute_desync():
+    import types
+    sim = DuelSim(1, Rules(open=True, damage_enabled=False))
+    sim.reset(np.array([True]))
+    sim.sprint[0, 0] = True
+    sim.sprint_attr[0, 0] = False
+    sim.sent_sprint[0, 0] = True
+    hit = np.zeros((1, 2), bool)
+    hit[0, 0] = True
+
+    def raycast(self, sneak):
+        return hit.copy(), np.zeros((1, 2), bool)
+
+    sim._raycast = types.MethodType(raycast, sim)
+    z = lambda v: np.full((1, 2), v, np.float32)
+    b = lambda v: np.full((1, 2), v, bool)
+    gap = sim.sprint & ~sim.sprint_attr
+    tick = int(sim.t[0] % HIST)
+    sim.step(z(1), z(0), b(False), b(True), b(False), b(True), b(False),
+             np.zeros((1, 2), np.float32), np.zeros((1, 2), np.float32),
+             hit_sprint_gap=gap)
+    assert not sim.sprint[0, 0] and not sim.sprint_attr[0, 0]
+    assert sim.q_sprint[0, 0, tick] == -1
 
 
 def test_sneak_spam_and_jerky_aim_cost_reward():
