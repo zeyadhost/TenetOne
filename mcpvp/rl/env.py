@@ -53,6 +53,8 @@ class RewardCfg:
     air: float = 0.0
     hitmove: float = 0.0        # per tick, scaled by closeness to the measured post-hit forward-recovery curve
     chain: float = 0.0          # per landed hit, scaled down as the gap since the previous hit grows
+    reachuse: float = 0.0       # per landed hit, times hit distance over own reach: max-range hits pay most
+    kb: float = 0.0             # per landed hit, times the horizontal knockback speed imparted
     # Deprecated no-op kept so checkpoints whose stored configs predate hitmove still load.
     wtap: float = 0.0
 
@@ -98,6 +100,11 @@ class HumanCfg:
     reaction: int = 3            # extra ticks before the opponent's motion is perceived (150 ms)
     jerk_cost: float = 1.0e-4    # per degree/tick of change in turn rate
     key_cost: float = 2.0e-3     # per movement, jump or sprint key changing state
+    # Knockback stuns the hand, not the camera: for a few ticks after taking a hit the
+    # mouse corrects slower and noisier, the way a real hand cannot track while flying.
+    kb_stun_ticks: int = 0       # ticks of degraded mouse control after taking kb (0 = off)
+    kb_stun_lag: float = 0.45    # mouse_lag multiplier while stunned
+    kb_stun_noise: float = 4.0   # mouse_noise multiplier while stunned
     sneak_cost: float = 1.0e-2   # per sneak press or release
     block_cost: float = 1.0e-2   # per sword-block press or release (right mouse button)
     gaze_cost: float = 1.0e-3    # per tick spent looking well above or below the opponent
@@ -144,6 +151,7 @@ class DuelEnv:
         self.rng = np.random.default_rng(seed + 1)
         self.start_dist, self.yaw_noise, self.max_latency = start_dist, yaw_noise, max_latency
         self.hurt = np.zeros((n, 2), np.int32)       # own red-flash timer
+        self.kb_stun = np.zeros((n, 2), np.int32)    # ticks of degraded mouse control after kb
         self.opp_hurt = np.zeros((n, 2), np.int32)   # opponent red-flash timer as seen
         self.prev_dist = np.zeros((n, 2))
         self.last_hit = np.full((n, 2), -10**9, np.int64)
@@ -161,6 +169,7 @@ class DuelEnv:
         self.sim.reset(mask, dist=d, lat=lat, yaw_noise=self.yaw_noise)
         self.hurt[mask] = 0
         self.opp_hurt[mask] = 0
+        self.kb_stun[mask] = 0
         self.run[mask] = 0
         self.opp_run[mask] = 0
         self.last_hit[mask] = -10**9
@@ -190,10 +199,13 @@ class DuelEnv:
         h = self.hm
         want = np.stack([YAW_BINS[a[..., 7]], PITCH_BINS[a[..., 8]]], -1).astype(np.float64)
         raw = self.raw
-        new = self.turn + np.where(raw, 1.0, h.mouse_lag)[..., None] * (want - self.turn)
+        stunned = self.kb_stun > 0
+        lag = h.mouse_lag * np.where(stunned, h.kb_stun_lag, 1.0)
+        noise = h.mouse_noise * np.where(stunned, h.kb_stun_noise, 1.0)
+        new = self.turn + np.where(raw, 1.0, lag)[..., None] * (want - self.turn)
         jerk = np.abs(new - self.turn).sum(-1)
         self.turn = new
-        out = new * (1.0 + np.where(raw, 0.0, h.mouse_noise)[..., None] * self.rng.standard_normal(new.shape))
+        out = new * (1.0 + np.where(raw, 0.0, noise)[..., None] * self.rng.standard_normal(new.shape))
         ready = self.click_wait == 0
         carry = self.burst & ~raw & (self.rng.random(ready.shape) < h.click_persist)
         click = ((a[..., 5] == 1) | carry) & ready
@@ -317,6 +329,7 @@ class DuelEnv:
             h = ev["hit"].astype(np.float64)
             rew = rw.hit * (h - h[:, ::-1])
         self.hurt = np.where(ev["hit"][:, ::-1], HURT_TICKS, np.maximum(self.hurt - 1, 0))
+        self.kb_stun = np.where(ev["hit"][:, ::-1], self.hm.kb_stun_ticks, np.maximum(self.kb_stun - 1, 0))
         self.opp_hurt = np.where(ev["hit"], HURT_TICKS, np.maximum(self.opp_hurt - 1, 0))
         if rw.combo:
             c = rw.combo * np.minimum(self.run, COMBO_CAP) * ev["hit"]
@@ -338,6 +351,19 @@ class DuelEnv:
         if rw.chain:
             ch = rw.chain * chain_shape(hit_gap) * ev["hit"]
             rew = rew + ch - ch[:, ::-1]
+        if rw.reachuse or rw.kb:
+            # Hit distance measured from pre-step positions: the strike happens before the
+            # knockback moves anyone. The victim's post-step horizontal speed is the kb taken.
+            rel0 = pos0[:, 1] - pos0[:, 0]
+            hdist0 = np.sqrt((rel0 ** 2).sum(-1))
+            vic_v = s.mot[:, ::-1]
+            kbh = np.sqrt((vic_v[..., [0, 2]] ** 2).sum(-1))
+            if rw.reachuse:
+                ru = rw.reachuse * np.clip(hdist0[:, None] / np.maximum(s.reach, 1e-6), 0, 1) * ev["hit"]
+                rew = rew + ru - ru[:, ::-1]
+            if rw.kb:
+                kbr = rw.kb * kbh * ev["hit"]
+                rew = rew + kbr - kbr[:, ::-1]
         rew = rew + rw.approach * np.where(far, np.clip(self.prev_dist - self.dist, -1, 1), 0.0)
         rew = rew + rw.aim * np.clip(1.0 - np.abs(self.yaw_err) / 30.0, 0, 1) - self.motor_cost
         # A player keeps the opponent on screen even out of reach, where pitch has no other effect.
