@@ -55,6 +55,7 @@ class RewardCfg:
     chain: float = 0.0          # per landed hit, scaled down as the gap since the previous hit grows
     reachuse: float = 0.0       # per landed hit, times hit distance over own reach: max-range hits pay most
     kb: float = 0.0             # per landed hit, times the horizontal knockback speed imparted
+    strafe: float = 0.0         # per tick in close combat, times lateral speed clipped at the measured human strafe magnitude
     # Deprecated no-op kept so checkpoints whose stored configs predate hitmove still load.
     wtap: float = 0.0
 
@@ -107,6 +108,7 @@ class HumanCfg:
     kb_stun_noise: float = 4.0   # mouse_noise multiplier while stunned
     sneak_cost: float = 1.0e-2   # per sneak press or release
     block_cost: float = 1.0e-2   # per sword-block press or release (right mouse button)
+    block_hold_cost: float = 0.0  # per tick the block is held: blockhitting is never free
     gaze_cost: float = 1.0e-3    # per tick spent looking well above or below the opponent
     gaze_slack: float = 10.0     # degrees of vertical aim error that cost nothing
     gaze_full: float = 30.0      # degrees past the slack at which the full gaze cost applies
@@ -224,7 +226,8 @@ class DuelEnv:
         sneak = np.where(late[..., -2], self.sneaking, a[..., 4] == 1)
         use = np.where(late[..., -1], self.blocking, a[..., 6] == 1)
         self.motor_cost = (h.jerk_cost * jerk + h.key_cost * (keys != self.keys).sum(-1)
-                           + h.sneak_cost * (sneak != self.sneaking) + h.block_cost * (use != self.blocking))
+                           + h.sneak_cost * (sneak != self.sneaking) + h.block_cost * (use != self.blocking)
+                           + h.block_hold_cost * use)
         self.keys, self.sneaking, self.blocking = keys.copy(), sneak, use
         return (keys[..., 0] - 1, keys[..., 1] - 1, keys[..., 2] == 1, keys[..., 3] == 1, sneak, click, use,
                 out[..., 0].astype(np.float32), out[..., 1].astype(np.float32))
@@ -364,6 +367,14 @@ class DuelEnv:
             if rw.kb:
                 kbr = rw.kb * kbh * ev["hit"]
                 rew = rew + kbr - kbr[:, ::-1]
+        if rw.strafe:
+            # Lateral speed in blocks/s relative to facing, matching the measured human
+            # strafe magnitude (~1.2 blocks/s) but never paying for more than that.
+            yr = np.radians(yaw0.astype(np.float64))
+            disp = (s.pos - pos0) * 20.0
+            rspeed = np.abs(np.cos(yr) * disp[..., 0] + np.sin(yr) * disp[..., 2])
+            close = self.dist < s.reach + 1.5
+            rew = rew + rw.strafe * close * np.clip(rspeed / 1.2, 0.0, 1.0)
         rew = rew + rw.approach * np.where(far, np.clip(self.prev_dist - self.dist, -1, 1), 0.0)
         rew = rew + rw.aim * np.clip(1.0 - np.abs(self.yaw_err) / 30.0, 0, 1) - self.motor_cost
         # A player keeps the opponent on screen even out of reach, where pitch has no other effect.
