@@ -92,6 +92,7 @@ class LiveAgent:
         self.sent_block = False
         self.settle = 0         # ticks left before the hands move after the scene changed
         self.round_over = False  # a death message ended the fight; hands off until the reset teleport
+        self.kb_flight = 0      # ticks since the server launched us; inputs stay forward-ish
         self.stats = dict(ticks=0, teleports=0, swings=0, attacks=0, opp_hurt=0, own_hurt=0, deaths=0)
 
     # --------------------------------------------------------------- inbound
@@ -238,6 +239,8 @@ class LiveAgent:
                 vel = np.array(r.take("hhh")) / 8000.0
                 self.log("vel", self.stats["ticks"], np.round(vel, 5).tolist(), "before", np.round(self.sim.mot[0, 0], 5).tolist())
                 self.sim.mot[0, 0] = vel
+                if abs(vel[1]) > 0.2:
+                    self.kb_flight = 8
         elif pid == 0x13:
             for _ in range(r.varint()):
                 eid = r.varint()

@@ -530,3 +530,13 @@ before the kb, then re-sprint around the launch tick.
 
 Both failed experiments documented: mid-tick pump removal is KEPT (it fixed the
 large-offset class); voxel collision and the 1e-3 wall inset were REVERTED.
+
+
+## 38. Failed experiment: kb-flight backward-input clamp (2026-12-16, ~03:00)
+
+Tested the sprint-inference hypothesis directly: suppressed backward inputs for
+8 ticks after knockback launches. Result: 11 flags in one 16-round run — much
+worse than baseline. Reverted. This eliminates the backward-input/sprint-branch
+theory: Grim covers backward inputs fine, and forcing input changes creates its
+own divergence. Lesson: the live client must not deviate from what the model
+produces; any input-level override is itself a divergence source.
