@@ -576,3 +576,22 @@ while flying. Added kb_stun to the human hand layer: for 6 ticks after taking kb
 mouse_lag x0.45 and mouse_noise x4, symmetric for both sides. Boosted kb reward to
 0.15. Training restarted from it3175. Measure: hit chains, opponent retaliation
 rate, hit distance over the next 100-300 iterations. Backup at ~/data/gate/L_pre_kbstun.pt.
+
+
+## 41. v12 kb-stun playtest shipped (2026-12-16, ~09:15)
+
+- kb-stun validation chain: it3200 55-40 vs pre-change baseline, it3225 62-34,
+  it3275 63-33, it3325 plateau ~60-63 (oscillating). Rapid gains captured in ~100 iters.
+- Control experiment: v11 (it2200) vs v9 DROPS to 81% under kb-stun dynamics (was
+  97.6% pre-kb-stun) — the dynamics compress win rates for everyone. The kb-stun-trained
+  it3325 scores 91-8 vs v9 over 2000 games under the same dynamics: genuinely 10 points
+  better in human-realistic conditions. combo_share 0.393 vs v11s 0.282.
+- Gates: humancheck pass, Grim boxing 5x100 fully clean (0 flags/0 moved wrongly),
+  scores 100-87/92/99/93/90 (both sides same ckpt).
+- v12 packaged and delivered. Release asset large_v12_it3325_kbstun.pt uploaded.
+- Open: kb_stun params (6 ticks, lag x0.45, noise x4) are physiologically reasonable
+  guesses, not validated against real data — Zeyad recording lacked opponent entity
+  tracking needed to measure his own aim degradation under kb. If v12 feels wrong
+  live, the stun magnitude is the first knob to revisit.
+- Walled Grim residual work paused while the model line moves — will need fresh
+  validation on whatever becomes v13.
