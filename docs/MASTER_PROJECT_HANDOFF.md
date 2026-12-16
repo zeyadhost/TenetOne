@@ -492,3 +492,22 @@ ground input acceleration; Grim's exact-required branch appears not to cover it)
 Experiment: removed the mid-tick pump (tick() already pumps at tick start).
 First walled run after removal: 16 rounds, 0 flags, 0 moved wrongly.
 Confirmed across repeats before shipping; see section 36 for final counts.
+
+## 36. Residual wall-corner AntiKB: float-boundary wall overlap (2026-12-16, ~01:40)
+
+After the pump removal, one small residual remained: rare AntiKB ~0.028 offset,
+always when knockback launched the player into the walled-arena corner mid-air.
+Trace reconstruction (np_traceA_fail3, ticks 3754-3762): the kb launch pins the
+player against the east wall at exactly x=7.7, the analytic clip limit. While
+sliding down the wall face the client suffered a vertical collision freeze
+mid-air (y motion zeroed at y=2.71 with no floor), impossible without the hitbox
+overlapping wall blocks. Root cause: the clip sets the box face EXACTLY on the
+wall plane (platform_half - HALF_WIDTH); in float32, center+0.3 at the boundary
+rounds either side of the wall face, so the client (and Grim, independently)
+can disagree about whether the box overlaps the wall — producing collision-state
+divergence on exactly the kb wall-pin ticks. Note the voxel-collision experiment
+was tried first and made things much worse (geometry mismatch) — reverted.
+
+Fix: inset the wall clip by 1e-3 (edge = platform_half - HALF_WIDTH - 1e-3) so
+the hitbox never sits in the float-borderline overlap zone. Validation loop in
+progress; see section 37 for final counts.
