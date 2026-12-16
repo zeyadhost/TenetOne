@@ -508,6 +508,6 @@ can disagree about whether the box overlaps the wall — producing collision-sta
 divergence on exactly the kb wall-pin ticks. Note the voxel-collision experiment
 was tried first and made things much worse (geometry mismatch) — reverted.
 
-Fix: inset the wall clip by 1e-3 (edge = platform_half - HALF_WIDTH - 1e-3) so
+REJECTED fix: insetting the wall clip by 1e-3 was tested and made things far worse — Grim predicts collision at the true wall face, so a self-inset client diverges by exactly 1e-3 on every wall touch (reverted). (edge = platform_half - HALF_WIDTH - 1e-3) so
 the hitbox never sits in the float-borderline overlap zone. Validation loop in
 progress; see section 37 for final counts.

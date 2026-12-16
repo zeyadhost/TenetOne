@@ -433,7 +433,7 @@ class DuelSim:
         nx, nz = p[..., 0] + m[..., 0], p[..., 2] + m[..., 2]
         self.collided_h = np.zeros_like(self.on_ground)
         hold = (sneak & self.on_ground) if not r.walls else np.ones_like(self.on_ground)
-        edge = (lim - 1e-3) if not r.walls else (r.platform_half - HALF_WIDTH - 1e-3)
+        edge = (lim - 1e-3) if not r.walls else (r.platform_half - HALF_WIDTH)
         for ax, nv in (() if r.open else ((0, nx), (2, nz))):
             c = np.clip(nv, -edge, edge)
             blk = hold & (c != nv)
