@@ -275,7 +275,6 @@ class Trainer:
         return dict(it=self.it, steps=self.steps, stage=self.stage["name"],
                     collect_sps=int(N / t_col), consume_sps=int(N * p["epochs"] / t_opt),
                     overall_sps=int(N / (t_col + t_opt)),
-                    bc=agg["bc"] / max(nb, 1),
                     reward_mean=float(B["rew"][m].mean()), episodes=st["ep"],
                     train_win=st["win"] / ep, train_loss=st["loss"] / ep, ep_len=st["len"] / ep,
                     hits_per_ep=st["hits"] / ep, accuracy=st["hits"] / max(st["swing"], 1),
