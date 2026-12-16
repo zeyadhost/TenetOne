@@ -369,12 +369,14 @@ class DuelEnv:
                 rew = rew + kbr - kbr[:, ::-1]
         if rw.strafe:
             # Lateral speed in blocks/s relative to facing, matching the measured human
-            # strafe magnitude (~1.2 blocks/s) but never paying for more than that.
+            # strafe magnitude (~1.2 blocks/s) but never paying for more than that. It only
+            # pays inside the combo window — opponent freshly hit or still flying — because
+            # strafing is for keeping the opponent in the hit line, not decoration.
             yr = np.radians(yaw0.astype(np.float64))
             disp = (s.pos - pos0) * 20.0
             rspeed = np.abs(np.cos(yr) * disp[..., 0] + np.sin(yr) * disp[..., 2])
-            close = self.dist < s.reach + 1.5
-            rew = rew + rw.strafe * close * np.clip(rspeed / 1.2, 0.0, 1.0)
+            window = (self.opp_hurt > 0) & (self.dist < s.reach + 1.5)
+            rew = rew + rw.strafe * window * np.clip(rspeed / 1.2, 0.0, 1.0)
         rew = rew + rw.approach * np.where(far, np.clip(self.prev_dist - self.dist, -1, 1), 0.0)
         rew = rew + rw.aim * np.clip(1.0 - np.abs(self.yaw_err) / 30.0, 0, 1) - self.motor_cost
         # A player keeps the opponent on screen even out of reach, where pitch has no other effect.
