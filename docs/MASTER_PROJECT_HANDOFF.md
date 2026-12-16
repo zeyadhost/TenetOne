@@ -560,3 +560,19 @@ produces; any input-level override is itself a divergence source.
   reconstruct client movement against Grim's branching in detail.
 - Trainer alive it2905+/4.25B steps. Validation loop /tmp/val_loop2.sh cycling
   (restart with nohup if dead). Gate candidate frozen at ~/data/gate/L_combo10_it2200.pt.
+
+
+## 40. kb-stun hand model (2026-12-16, ~07:30)
+
+Zeyad beat v11 5-0 (hits 100 vs 76-95 per round). His recording showed the w-tap
+signature (forward speed 3.9 -> 1.35 the tick before hits, re-sprint after) and his
+critique: combos should be inescapable through perfect reach spacing.
+
+First attempt (reachuse 0.05 + kb 0.08): 150 iterations, hit distance unchanged at
+median 1.24-1.33. REVERTED reachuse. Analysis: in symmetric reach, max-range hits
+do not prevent retaliation in sim, and crowding is optimal-in-sim for cadence. The
+real inescapability mechanism is kb-induced aim disturbance: real humans cannot aim
+while flying. Added kb_stun to the human hand layer: for 6 ticks after taking kb,
+mouse_lag x0.45 and mouse_noise x4, symmetric for both sides. Boosted kb reward to
+0.15. Training restarted from it3175. Measure: hit chains, opponent retaliation
+rate, hit distance over the next 100-300 iterations. Backup at ~/data/gate/L_pre_kbstun.pt.
