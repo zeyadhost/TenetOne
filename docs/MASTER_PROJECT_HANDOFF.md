@@ -613,3 +613,8 @@ rewarding movement STYLE distorts positioning; reward only combat outcomes
 
 Current line: kb-stun hand model + kb 0.15 + chain + hitmove + block_hold_cost,
 no strafe reward. Training at it3555+/5.17B steps.
+
+## 43. Replay opponent (human2.npz) — first results
+
+- Converted both of Zeyad's recordings to `data/human2.npz` (~11.8k ticks, reproduction ~0.61, strafe_frac 0.43, clicks ~7.7-8/s). Replay opponent wired in `mcpvp/rl/env.py` (`_replay_data`/`_replay_state`, `kind == "replay"` branch in `bot_actions`); aim stays live, movement keys + click timing replayed, mirrored randomly. Opponent mix: replay 0.2, comboer 0.2, mirror 0.15, pool 0.25, strafer/rusher 0.05 each, circler 0.1. Training restarted at it3725 (commit 1ee789e).
+- First probe at +100 iterations (retaliate vs comboer, it3825 vs pre-replay L_backup_it3650): connects within10 0.863→0.895, within20 0.888→0.915; hits within10 0.764→0.819, within20 0.806→0.857; yaw p90 while taken 50→43. Direction correct, magnitude small — continue to +250/+500.
