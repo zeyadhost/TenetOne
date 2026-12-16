@@ -42,6 +42,7 @@ def split_envs(n, mix, pool_ready):
 
 
 COMBO_HITS = 3   # a run this long counts as a combo in the logged share of hits
+BC_DIMS = (0, 1, 2, 3, 5)   # movement keys + attack timing; aim/use/sneak stay RL-learned
 
 class Trainer:
     def __init__(self, cfg):
@@ -56,6 +57,7 @@ class Trainer:
         self.scaler = torch.amp.GradScaler("cuda", enabled=self.amp)
         self.it, self.steps, self.stage_i = 0, 0, 0
         self.pool: list[dict] = []          # {name, state}
+        self._bc = None
         self.elo = {b: ELO_START for b in BOTS}
         self.elo["learner"] = ELO_START
         self.best_elo = -1e9
@@ -68,6 +70,19 @@ class Trainer:
         self.env = VecDuelEnv(cfg["n_envs"], cfg["workers"], cfg["reward"], cfg["max_latency"], cfg["seed"], cfg.get("human"), cfg.get("edge"))
         self.env.configure(self.stage, 1000 * self.stage_i + self.it)
         self.opp_net = Policy(cfg["hidden"]).to(self.dev).eval()
+
+    def bc_data(self):
+        """Human demonstration (obs, act) tensors for behaviour cloning, valid ticks only."""
+        if self._bc is None:
+            path = os.environ.get("MCPVP_REPLAY_NPZ", "data/human2.npz")
+            if not os.path.exists(path):
+                path = "data/human.npz"
+            d = np.load(path)
+            v = d["valid"].astype(bool)
+            obs = torch.from_numpy(np.ascontiguousarray(d["obs"][v])).float().to(self.dev)
+            act = torch.from_numpy(np.ascontiguousarray(d["act"][v])).long().to(self.dev)
+            self._bc = (obs, act)
+        return self._bc
 
     @property
     def stage(self):
@@ -219,7 +234,9 @@ class Trainer:
         N = obs_t.shape[0]
         self.policy.train()
         t1 = time.time()
-        agg = dict(pl=0.0, vl=0.0, ent=0.0, kl=0.0, clipfrac=0.0)
+        bc_coef = float(self.cfg.get("bc_coef", 0.0))
+        bc_batch = int(self.cfg.get("bc_batch", 1024))
+        agg = dict(pl=0.0, vl=0.0, ent=0.0, kl=0.0, clipfrac=0.0, bc=0.0)
         nb = 0
         for _ in range(p["epochs"]):
             perm = torch.randperm(N, device=self.dev)
@@ -231,6 +248,15 @@ class Trainer:
                 pl = -torch.min(ratio * adv_t[j], ratio.clamp(1 - p["clip"], 1 + p["clip"]) * adv_t[j]).mean()
                 vl = 0.5 * (val - ret_t[j]).pow(2).mean()
                 loss = pl + p["vf_coef"] * vl - p["ent_coef"] * ent.mean()
+                if bc_coef > 0:
+                    obs_h, act_h = self.bc_data()
+                    bi = torch.randint(0, obs_h.shape[0], (bc_batch,), device=self.dev)
+                    ds_h = self.policy.dists(obs_h[bi])
+                    nll = 0
+                    for di in BC_DIMS:
+                        nll = nll - ds_h[di].log_prob(act_h[bi, di]).mean()
+                    loss = loss + bc_coef * nll
+                    agg["bc"] += float(nll.detach())
                 self.opt.zero_grad(set_to_none=True)
                 self.scaler.scale(loss).backward()
                 self.scaler.unscale_(self.opt)
@@ -249,6 +275,7 @@ class Trainer:
         return dict(it=self.it, steps=self.steps, stage=self.stage["name"],
                     collect_sps=int(N / t_col), consume_sps=int(N * p["epochs"] / t_opt),
                     overall_sps=int(N / (t_col + t_opt)),
+                    bc=agg["bc"] / max(nb, 1),
                     reward_mean=float(B["rew"][m].mean()), episodes=st["ep"],
                     train_win=st["win"] / ep, train_loss=st["loss"] / ep, ep_len=st["len"] / ep,
                     hits_per_ep=st["hits"] / ep, accuracy=st["hits"] / max(st["swing"], 1),
@@ -330,7 +357,7 @@ class Trainer:
             log.write(json.dumps(m) + "\n")
             log.flush()
             if self.it % 5 == 0 or "eval" in m:
-                keys = ("it", "steps", "stage", "overall_sps", "train_win", "ep_len", "hits_per_ep", "accuracy", "cps", "close_cps", "close_share", "connect_rate", "combo_len", "combo_taken_len", "combo_share", "sneak_toggles_per_s", "block_toggles_per_s", "ent", "kl")
+                keys = ("it", "steps", "stage", "overall_sps", "train_win", "ep_len", "hits_per_ep", "accuracy", "cps", "close_cps", "close_share", "connect_rate", "combo_len", "combo_taken_len", "combo_share", "sneak_toggles_per_s", "block_toggles_per_s", "ent", "kl", "bc")
                 print(" ".join(f"{k}={m[k]:.3g}" if isinstance(m[k], float) else f"{k}={m[k]}" for k in keys), flush=True)
                 if "eval" in m:
                     print("  eval", {k: round(v["win"], 3) for k, v in m["eval"].items()}, "elo", m["elo"], m.get("promoted_to", ""), flush=True)
