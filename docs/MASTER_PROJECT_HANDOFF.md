@@ -624,3 +624,10 @@ no strafe reward. Training at it3555+/5.17B steps.
 - Replay opponent at 20% mix for 500 iterations: early probe gains (it3825) did NOT hold — at it4225 every metric back at baseline (rush vs replay 1.45 hits/s vs 1.48 baseline; retaliate identical). Hypothesis: non-reactive playback can be exploited without learning transferable anti-human skill. Replay left in the mix (no harm measured) but not relied on.
 - New lever: auxiliary behaviour-cloning loss in PPO (`bc_coef`/`bc_batch` in config, `BC_DIMS=(0,1,2,3,5)` — movement keys + attack timing; aim/use/sneak stay RL). Implemented in `mcpvp/rl/train.py` (`bc_data`, nll term in minibatch loop). bc_coef=0.05, bc_batch=1024. Resumed it4225 (pre-BC reference `~/data/gate/L_pre_bc.pt` = ckpt_0004225).
 - Early: bc nll 1.55→0.27 within ~100 iterations, entropy stable ~5.0, train_win unchanged 0.79-0.86, kl ~0.004. Clone is being absorbed without destabilizing RL. First behavioral probes scheduled at it4500: rush vs replay, retaliate vs comboer, humancheck vs pre-BC baseline.
+
+## 45. Behaviour cloning breakthrough (it4500 probes vs pre-BC it4225 baseline)
+
+- rush vs replay: model hits/s 1.45→1.64, opp hits 8191→5991 (-27%), gap<=11 0.73→0.80, gap>20 0.106→0.069, hit dist median 1.86→2.32 (edge-of-reach spacing emerging), yaw err p90 89.9→12.4.
+- retaliate vs comboer: hits taken 9874→7639 (-23%), connect within10/20 0.86/0.885→0.969/0.978, hits within10/20 0.772/0.814→0.882/0.923, retaken 9001→6144 (-32%), expired_no_connect 19→3. humancheck still passes human.
+- Action-distribution verification on human obs states: pre-BC strafe marginal [0.01,0.973,0.017] (never strafed); post-BC matches human [0.18,0.59,0.23] exactly. BC nll converged ~0.04 without entropy collapse (ent ~5.0 stable), train_win steady.
+- Interpretation: human movement habits (strafing) make the policy much harder to hit AND the RL outcome rewards keep combat performance — style anchor + outcome optimization. Next: compound to ~it4800-5000, then full gates (2000-game vs v9, Grim validation) and package v13.
