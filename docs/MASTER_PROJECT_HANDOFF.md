@@ -540,3 +540,23 @@ worse than baseline. Reverted. This eliminates the backward-input/sprint-branch
 theory: Grim covers backward inputs fine, and forcing input changes creates its
 own divergence. Lesson: the live client must not deviate from what the model
 produces; any input-level override is itself a divergence source.
+
+
+## 39. Status at v11 boxing playtest ship (2026-12-16, ~05:45)
+
+- v11 BOXING-ONLY playtest packaged and delivered as mc-pvp-ai-v11.zip (best.pt =
+  it2200, optimizer state stripped, 26MB). Release asset large_v11_it2200_playtest.pt
+  uploaded. Install instructions sent to the owner. play.py records his fights into
+  recordings/ — that file is the next imitation data source.
+- Walled residual NOT solved: batches after revert show 1-5 small flags per run in
+  most runs (~80% of runs have at least one small event; earlier post-pump-fix batch
+  was cleaner — possible variance or environment drift, needs careful measurement).
+- Confirmed eliminated: mid-tick pump (fixed), backward-input clamp (worse), wall-inset
+  epsilon (worse), voxel collision (worse). Every input-level override is itself a
+  divergence source — the client must execute model inputs verbatim.
+- Next hypotheses to test: (a) air-sprint jumpMovementFactor timing — Grim uses
+  lastSprintingForSpeed from previous tick; test by reconstructing a failing kb launch
+  numerically from trace; (b) capture a failing run WITH full per-tick trace and
+  reconstruct client movement against Grim's branching in detail.
+- Trainer alive it2905+/4.25B steps. Validation loop /tmp/val_loop2.sh cycling
+  (restart with nohup if dead). Gate candidate frozen at ~/data/gate/L_combo10_it2200.pt.
