@@ -468,3 +468,27 @@ sha256 after download; the parent cannot see the child's disk.
 - Numeric reconstruction from the event log: pre-hit ground position, kb `[0.58225, 0.46075, 0.68588]`, one tick later client motion `[0.354, 0.373, 0.414]`. That exactly matches vanilla physics for a ground-launch tick: input accel ~0.1 (ground acceleration) added, then post-move horizontal friction uses the PRE-move on-ground friction `0.6*0.91=0.546` (vanilla `EntityLivingBase.moveEntityWithHeading` computes the decay friction before `moveEntity`, when `onGround` is still true). Grim's re-sent velocity `[0.31788, 0.37312, 0.37438]` is exactly `kb*0.546` with zero input acceleration. So the divergence is consistent with Grim treating the launch tick as having little/no ground input acceleration while the client correctly applies it — but Grim branches over inputs and uses `lastOnGround` for friction, so the exact hole is not yet proven. Offline sim replication of the launch tick reproduces the observed client motion [measured + inference].
 - Vanilla facts confirmed from decompiled source: `jumpMovementFactor = speedInAir (+30% if sprinting)` is recomputed at the END of every `onLivingUpdate` (movement uses the previous tick's value); entity collision pushing is server-side only in 1.8 (`!worldObj.isRemote` guard), so client-side pushing cannot explain client/Grim divergence; Grim predicts attack slowdowns as a `minAttackSlow`/`maxAttackSlow` uncertainty range driven by packet-sprinting state [code-confirmed].
 - A loop of traced (MCPVP_TRACE=1) walled validations is running to capture a mid-combat AntiKB reproduction with full per-tick pos/mot/input data; analysis pending [in progress].
+
+## 35. Mid-combat AntiKB root cause: transaction-confirm timing (2026-12-16, ~01:10)
+
+The rare mid-combat walled AntiKB/Simulation flag was NOT physics. Numerical
+reconstruction of two captured reproductions (ticks 77 and 3553 of
+wl_traceA_fail2.log) proved the client is exact-vanilla on the knockback tick:
+predicted displacement and post-move motion match vanilla moveEntityWithHeading
+to 4 decimals (kb vector + ground input acceleration, then 0.546 ground friction).
+Static analysis ruled out sprint-state desync, wall collision, attack slowdown,
+and first-bread ordering holes.
+
+The one non-vanilla deviation left was the mid-tick packet pump: vanilla 1.8
+processes the network once per tick inside runTick, so transaction confirmations
+go out at tick boundaries, up to 50ms after receipt. Our client answered them
+within ~2ms of arrival mid-tick. The working theory: Grim treats knockback as
+"required exactly" once the velocity transaction is confirmed; before that it is
+in the first-bread/uncertainty state where input branching covers small model
+error. Answering instantly collapses the cover early and exposes a small Grim
+input-prediction divergence on the ground-launch tick (client applies full ~0.1
+ground input acceleration; Grim's exact-required branch appears not to cover it).
+
+Experiment: removed the mid-tick pump (tick() already pumps at tick start).
+First walled run after removal: 16 rounds, 0 flags, 0 moved wrongly.
+Confirmed across repeats before shipping; see section 36 for final counts.

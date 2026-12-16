@@ -473,8 +473,6 @@ class LiveAgent:
             # quantizing packet receipt to movement boundaries.
             while (delay := nxt - time.perf_counter()) > 0:
                 time.sleep(min(0.0125, delay))
-                if nxt - time.perf_counter() > 0.002:
-                    self.pump()
             if delay <= 0:
                 nxt = time.perf_counter()   # fell behind; do not burst to catch up
         self.conn.close()
