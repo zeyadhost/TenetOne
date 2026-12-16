@@ -142,6 +142,27 @@ def box_round(srv, hits, names, target, timeout=BOX_ROUND_SECONDS, gone=None, po
     return None, shown
 
 
+def wait_death_quiet(srv, start, quiet=2.5, timeout=15.0):
+    """Wait until no new death message has appeared for `quiet` seconds.
+
+    A round can end while the winner is also about to die. Three fixed seconds is then not
+    enough for the second death screen (up to 20 ticks) plus the human-like respawn click
+    (up to 17 ticks), so the next referee teleport can catch a still-dead client.
+    """
+    rx, end, seen = re.compile(r"Agent[AB] was slain by"), time.time() + timeout, start
+    last = time.time()
+    with srv.cv:
+        while time.time() < end:
+            while seen < len(srv.lines):
+                if rx.search(srv.lines[seen]):
+                    last = time.time()
+                seen += 1
+            left = quiet - (time.time() - last)
+            if left <= 0:
+                return
+            srv.cv.wait(min(0.1, left, max(0.0, end - time.time())))
+
+
 def fill(srv, box, block, tries=20):
     """/fill that waits for the server's answer: it fails silently while the chunks are still loading."""
     for _ in range(tries):
@@ -283,7 +304,7 @@ def main():
         m, cur = srv.wait_for(r"(Agent[AB]) was slain by (Agent[AB])", cur, ROUND_SECONDS)
         results.append(dict(round=rnd, winner=m.group(2) if m else None, seconds=round(time.time() - t0, 1)))
         print(results[-1], flush=True)
-        time.sleep(3.0)   # let the loser respawn
+        wait_death_quiet(srv, cur)   # let every death screen reach its respawn click
     stop.set()
     stats = dict(out.get(timeout=20) for _ in names)
     for p in procs:

@@ -10,7 +10,7 @@ root unless stated.
 python3 -m venv .venv
 .venv/bin/pip install torch --index-url https://download.pytorch.org/whl/cu130   # match your driver
 .venv/bin/pip install -e '.[dev]'
-.venv/bin/pytest -q                                   # expect 87 passed
+.venv/bin/pytest -q                                   # expect the current suite to pass (100 tests at this writing)
 MC189=$HOME/data/mc189 ./scripts/golden.sh            # expect exit 0 (needs ~/data/mc189 and Java 8)
 ```
 Paths the scripts expect (not in the public repo; they come from the handoff archives):
@@ -52,9 +52,8 @@ nohup .venv/bin/python -m mcpvp.rl.train --config runs/medium_v3/config_combo06.
 nohup .venv/bin/python -m mcpvp.rl.train_bridge --config configs/bridge.yaml \
   --set total_steps=3e9 >> runs/bridge/train.log 2>&1 &
 ```
-- `--set key=value` only sets top-level keys. `--set ppo.lr=...` does nothing useful (it
-  creates a key literally named `ppo.lr`). To change nested values, copy the config and edit it.
-  The large run has therefore always trained at `ppo.lr: 2.0e-4`.
+- `--set key=value` supports dotted nested keys such as `--set ppo.lr=...`.
+  The large run intentionally still trains at `ppo.lr: 2.0e-4` because that is the optimizer state it has always used.
 - Stop a trainer with `kill <pid>` of the main process, right after a checkpoint line appears
   in the log, so little work is lost. Shared-memory leak warnings on exit are harmless.
 - Before any risky change: `cp runs/<run>/ckpt_<newest>.pt ~/data/gate/<name>.pt`.
@@ -121,7 +120,7 @@ All of these, on the exact file to be shipped:
 2. `humancheck.py` passes;
 3. Grim walled 16 rounds and Grim boxing 5 rounds to 100: 0 flags, 0 moved wrongly;
 4. Intave run read from the plugin log, reported with its real count;
-5. `pytest` 87 passed and `golden.sh` exit 0 if code changed.
+5. `pytest` passes and `golden.sh` exits 0 if code changed.
 Then the owner plays it. His result outranks the simulator.
 
 ## 7. Packaging for the owner (Windows)

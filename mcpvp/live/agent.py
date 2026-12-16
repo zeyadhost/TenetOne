@@ -91,6 +91,7 @@ class LiveAgent:
         self.sent_sneak = False
         self.sent_block = False
         self.settle = 0         # ticks left before the hands move after the scene changed
+        self.round_over = False  # a death message ended the fight; hands off until the reset teleport
         self.stats = dict(ticks=0, teleports=0, swings=0, attacks=0, opp_hurt=0, own_hurt=0, deaths=0)
 
     # --------------------------------------------------------------- inbound
@@ -116,6 +117,10 @@ class LiveAgent:
         self.conn.send(0x06, struct.pack(">dddff?", x, y, z, yaw, pitch, False))
         self.spawned = True
         self.stats["teleports"] += 1
+        if not first:
+            # A teleport while alive: the referee starting the next round. The respawn teleport
+            # (first) must not clear it, or both players brawl at spawn before the reset.
+            self.round_over = False
         if first or np.abs(s.pos[0, 0] - old)[[0, 2]].max() > SCENE_JUMP:
             # Moved somewhere else entirely (a new round), not nudged: the fight starts over.
             s.t[:] = 0
@@ -180,6 +185,18 @@ class LiveAgent:
             if not accepted:
                 self.log("transaction", self.stats["ticks"], action)
                 self.conn.send(0x0F, struct.pack(">bh?", window, action, True))
+        elif pid == 0x02:
+            # Chat. Death messages end the round: after them both players are corpses or respawning,
+            # and the referee is about to move everyone. A winner who keeps brawling at spawn eats
+            # knockback into the reset teleport, which no anti-cheat can reconcile. Humans disengage.
+            try:
+                chat = r.string()
+            except Exception:
+                chat = ""
+            if '"translate":"death.' in chat or "slain" in chat or "death" in chat.lower():
+                self.round_over = True
+                self.round_over_t = self.stats["ticks"]
+            # the trailing position byte is of no use
         elif pid == 0x06:
             hp = r.take("f")
             food = r.varint()
@@ -188,6 +205,8 @@ class LiveAgent:
             self.sim.health[0, 0] = max(hp, 0.0)
             if hp <= 0:
                 self.stats["deaths"] += 1
+                self.round_over = True
+                self.round_over_t = self.stats["ticks"]
                 if self.spawned and not self.respawn_in:
                     # GuiGameOver enables its respawn button after 20 ticks; then a hand has to click it.
                     self.respawn_in = RESPAWN_BUTTON_TICKS + int(self.rng.integers(*RESPAWN_CLICK_TICKS))
@@ -379,6 +398,8 @@ class LiveAgent:
     def _decide(self):
         """What the hands do this tick: the simulator's inputs and any extra keyword inputs."""
         env, s = self.env, self.sim
+        if self.round_over and self.stats["ticks"] - getattr(self, "round_over_t", 0) > 300:
+            self.round_over = False   # safety: never freeze forever
         e = self.ents.get(self.opp)
         if e:
             env.live = dict(pos=e["pos"] - self.origin, prev=e["prev"] - self.origin, yaw=e["yaw"],
@@ -401,8 +422,8 @@ class LiveAgent:
         with torch.no_grad():
             a = self.policy.act(torch.from_numpy(env.obs()[0, :1]))[0][0].numpy()
         act = np.zeros((1, 2, 9), np.int64)
-        if e is None or self.settle > 0 or self.respawn_in > 0:   # isMovementBlocked: a dead body takes no input
-            a = REST   # nobody to fight, or still finding them: hands off
+        if e is None or self.settle > 0 or self.respawn_in > 0 or self.round_over:   # isMovementBlocked: a dead body takes no input
+            a = REST   # nobody to fight, round over, or still finding them: hands off
         self.settle = max(self.settle - 1, 0)
         act[0, 0] = a
         act[0, 1] = REST
