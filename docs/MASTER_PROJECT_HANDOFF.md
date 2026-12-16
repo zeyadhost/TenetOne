@@ -511,3 +511,22 @@ was tried first and made things much worse (geometry mismatch) — reverted.
 REJECTED fix: insetting the wall clip by 1e-3 was tested and made things far worse — Grim predicts collision at the true wall face, so a self-inset client diverges by exactly 1e-3 on every wall touch (reverted). (edge = platform_half - HALF_WIDTH - 1e-3) so
 the hitbox never sits in the float-borderline overlap zone. Validation loop in
 progress; see section 37 for final counts.
+
+## 37. Residual AntiKB analysis state (2026-12-16, ~02:15)
+
+Post-pump-fix validation (baseline, analytic collision): roughly 1 in 4 walled
+16-round runs shows a small AntiKB/Simulation event (offsets 0.03-0.14);
+3 of 4 runs fully clean. Reproductions show the residual is NOT wall-specific —
+mid-arena events too. Verified consistent between client, vanilla and Grim:
+the 0.005 small-motion zeroing (including vertical — explains the "y-freeze"),
+the 65536-entry sine table, movement input ordering, ground input acceleration
+on the kb launch tick, sprint-stop wire ordering. Open suspects, unverified:
+(a) Grim's sprint-state inference constrains input branches (forwardMin=1 when
+it believes sprinting) in windows where sprint flips mid-combat;
+(b) jumpMovementFactor/air_sprint timing on re-sprint during launch ticks;
+(c) knockback-direction-specific coverage gaps in first-bread branching.
+The failing kb events share: attack-driven sprint stop within a few ticks
+before the kb, then re-sprint around the launch tick.
+
+Both failed experiments documented: mid-tick pump removal is KEPT (it fixed the
+large-offset class); voxel collision and the 1e-3 wall inset were REVERTED.
