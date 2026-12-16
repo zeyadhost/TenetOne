@@ -595,3 +595,21 @@ rate, hit distance over the next 100-300 iterations. Backup at ~/data/gate/L_pre
   live, the stun magnitude is the first knob to revisit.
 - Walled Grim residual work paused while the model line moves — will need fresh
   validation on whatever becomes v13.
+
+
+## 42. Strafe reward experiment — failed and reverted (2026-12-16, ~10:30)
+
+Zeyad feedback on v11-era play: blockhitting in boxing, trades instead of holding
+combos, wants strafing. NOTE: he had not actually fought v12 yet (download failed);
+the recording he sent predated v12. His chain data still showed kb-stun working:
+bot chain share 24% vs v11-era 11%, player chains down 20% -> 8%.
+
+Changes: block_hold_cost 0.005/tick added (holding block was free before — the real
+reason blockhitting persisted). Strafe reward 0.008 tried: lateral movement paid
+inside the combo window. RESULT: winrate vs base3025 drifted DOWN over ~100 iters
+(63 -> 59 -> 58%). Zeroed it; winrate recovered to 62.3% within 25 iters. LESSON:
+rewarding movement STYLE distorts positioning; reward only combat outcomes
+(chain/kb/hitmove). Same lesson as the backward-input clamp experiment.
+
+Current line: kb-stun hand model + kb 0.15 + chain + hitmove + block_hold_cost,
+no strafe reward. Training at it3555+/5.17B steps.
