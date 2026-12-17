@@ -660,3 +660,16 @@ no strafe reward. Training at it3555+/5.17B steps.
 
 - tradepen 0.1 (+325 iters, it6750): opp hits 6646 vs 6956 baseline (-4%, within noise), comboer taken 8187 vs 8356 (-2%), but own connect/hit metrics slightly down. Both doses null within noise band — asymmetric hit punishment is redundant with the already-symmetric damage reward. Reverted to 0.0 at it6800+.
 - Strategic conclusion: reward shaping for hit-avoidance is saturated. Remaining levers: opponent diversity (exploiter league) and training volume. BC cloning stays — it's the proven lever.
+
+## 51. Exploiter league built and live (it7525)
+
+Volume alone plateaued: it7425 vs v13 head-to-head 50.3/45.0/4.7 over 300 games — a coin flip.
+Diminishing returns confirmed, so the AlphaStar lever went in: three scripted exploiters in
+`mcpvp/rl/env.py` — `punisher` (baits edge-of-reach swings, dashes in on whiffs), `spacer`
+(holds outside reach, only commits into kb-stun/hurt/whiff windows — never trades), `jitter`
+(strafe flips every 3-8 ticks, stuttered forward pressure, irregular hops). They read
+ground-truth swing/stun state deliberately: they are sparring partners, not fair players.
+Smoke vs comboer over 600t: punisher 93 hits, spacer 103 (after fixing the circular
+advantage condition — stun/hurt never starts without a first hit, whiff windows added),
+jitter 102. New opponent mix: exploiters 0.3 total, comboer 0.15, replay 0.1, mirror 0.15,
+pool 0.2, basics 0.1. Config-only change, policy resumed from ckpt_0007525 / ~10.0B steps.
