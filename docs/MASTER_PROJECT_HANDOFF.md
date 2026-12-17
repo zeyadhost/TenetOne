@@ -673,3 +673,14 @@ Smoke vs comboer over 600t: punisher 93 hits, spacer 103 (after fixing the circu
 advantage condition — stun/hurt never starts without a first hit, whiff windows added),
 jitter 102. New opponent mix: exploiters 0.3 total, comboer 0.15, replay 0.1, mirror 0.15,
 pool 0.2, basics 0.1. Config-only change, policy resumed from ckpt_0007525 / ~10.0B steps.
+
+## 52. v14 shipped — exploiter league adaptation confirmed (it8075)
+
++575 iterations of league training turned parity into dominance. Head-to-head (300 games):
+vs v13 win 0.807/loss 0.167 (was 0.503 coin flip pre-league); vs league-base it7525 win 0.810.
+combo_share 0.109 vs v13's 0.032. Independent probes: opp hits vs replay 6339→5702 (-10%),
+retaliate taken 7340→6913, hit within10 0.809→0.845, expired_no_connect 60→26. humancheck clean.
+Shipped as mc-pvp-ai-v14.zip (best.pt = ckpt_0008075). League-base checkpoint preserved at
+~/data/gate/L_leaguebase_it7525.pt — checkpoints rotate with only 5 kept, keep_ckpt copies in
+~/data/gate via /tmp/ckptkeep.sh watcher. KNOWN GAP: jitter tracking unimproved (hit rate 1.44
+vs jitter, share<=11 0.70) — unpredictable strafing is the next adaptation front.
