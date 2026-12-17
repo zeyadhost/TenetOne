@@ -56,6 +56,7 @@ class RewardCfg:
     reachuse: float = 0.0       # per landed hit, times hit distance over own reach: max-range hits pay most
     kb: float = 0.0             # per landed hit, times the horizontal knockback speed imparted
     strafe: float = 0.0         # per tick in close combat, times lateral speed clipped at the measured human strafe magnitude
+    tradepen: float = 0.0       # extra penalty per hit TAKEN, not mirrored: trades become net-negative, only clean hits pay
     # Deprecated no-op kept so checkpoints whose stored configs predate hitmove still load.
     wtap: float = 0.0
 
@@ -331,6 +332,8 @@ class DuelEnv:
         if not self.rules.damage_enabled:
             h = ev["hit"].astype(np.float64)
             rew = rw.hit * (h - h[:, ::-1])
+        if rw.tradepen:
+            rew = rew - rw.tradepen * ev["hit"][:, ::-1]
         self.hurt = np.where(ev["hit"][:, ::-1], HURT_TICKS, np.maximum(self.hurt - 1, 0))
         self.kb_stun = np.where(ev["hit"][:, ::-1], self.hm.kb_stun_ticks, np.maximum(self.kb_stun - 1, 0))
         self.opp_hurt = np.where(ev["hit"], HURT_TICKS, np.maximum(self.opp_hurt - 1, 0))
