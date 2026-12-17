@@ -3,7 +3,7 @@ sys.path.insert(0,'scripts')
 from match import load,STAGES
 from mcpvp.rl.train import make_env
 from mcpvp.rl.env import ACTION_DIMS,bot_actions
-dev='cuda'; net,ck=load(sys.argv[1],dev); cfg=ck['cfg']; cfg['stages']=yaml.safe_load(open(STAGES))['stages']
+dev='cuda' if __import__('torch').cuda.is_available() else 'cpu'; net,ck=load(sys.argv[1],dev); cfg=ck['cfg']; cfg['stages']=yaml.safe_load(open(STAGES))['stages']
 kind=sys.argv[2] if len(sys.argv)>2 else 'rusher'
 st=copy.deepcopy(next(s for s in cfg['stages'] if s['name']=='boxing')); st['rules'].update(hits_to_win=100,max_ticks=1200)
 N=256; env=make_env(cfg,st,N,555); rng=np.random.default_rng(1)
