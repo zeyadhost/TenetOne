@@ -11,3 +11,4 @@ agent/recorder/dist/
 agent/recorder/lib/
 
 tenetone-recorder-v*.zip
+data/human*.npz
