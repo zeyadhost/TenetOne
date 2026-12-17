@@ -655,3 +655,8 @@ no strafe reward. Training at it3555+/5.17B steps.
 ## 49. tradepen 0.03 null result; escalated to 0.1
 
 - +800 iterations at tradepen 0.03: every probe metric back at baseline (opp hits 6955 vs 6956 pre, taken 8720 vs 8356) — the it5850 dip was noise. Verdict: dose too weak to matter. Escalated to tradepen 0.1 at it6425 (8.67B steps) with cowardice watch (hits_per_ep, ep_len). Reference `~/data/gate/L_pre_tp01.pt` = ckpt_0006350. Probe scheduled it6750.
+
+## 50. tradepen killed — reward-side hit-avoidance is saturated
+
+- tradepen 0.1 (+325 iters, it6750): opp hits 6646 vs 6956 baseline (-4%, within noise), comboer taken 8187 vs 8356 (-2%), but own connect/hit metrics slightly down. Both doses null within noise band — asymmetric hit punishment is redundant with the already-symmetric damage reward. Reverted to 0.0 at it6800+.
+- Strategic conclusion: reward shaping for hit-avoidance is saturated. Remaining levers: opponent diversity (exploiter league) and training volume. BC cloning stays — it's the proven lever.
