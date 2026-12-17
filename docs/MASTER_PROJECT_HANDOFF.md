@@ -645,3 +645,9 @@ no strafe reward. Training at it3555+/5.17B steps.
 - Implemented `tradepen` (RewardCfg): asymmetric extra penalty per hit TAKEN, not mirrored — trades become net-negative, only clean hits pay. Anti-cowardice reasoning: engagement still required since hit/win/approach rewards only pay when fighting; magnitude 0.03 moderate, watch hits_per_ep for collapse.
 - Third recording converted: BC/replay data now 22,947 ticks (14,577 valid) across 3 fights, reproduction 0.61-0.66. data/human2.npz replaced with combined set (untracked — must stay out of git!).
 - v14 training restarted it5550 (7.62B steps), pre-tradepen reference `~/data/gate/L_pre_tradepen.pt` = ckpt_0005550. Baseline probes (it5500): rush/replay 1.67 hits/s opp 6956; retaliate/comboer taken 8356 connect 0.971/0.978 hits 0.899/0.93.
+
+## 48. tradepen first read (+300 iterations, it5850 vs it5500 baseline)
+
+- rush/replay: opp hits 6956→6315 (-9%), own hit rate 1.67→1.64, hit-race ratio 1.85x→2.0x. retaliate/comboer: taken 8356→7882 (-6%), connect unchanged 0.971/0.978, hits slightly down 0.899→0.882.
+- Verdict: small positive direction (fewer hits taken, tiny offense cost), within noise band of single-run probes — keep running, re-read at +800 (it6350); if flat, raise tradepen or kill.
+- Helper session (devin-2253d8ace2ac414f9c364b0137a284da, cpu-only) calibrated: rush/replay + retaliate measurements match gpu machine within noise. human2.npz transferred via private attachment (never committed). Role: gates/probes offload.
