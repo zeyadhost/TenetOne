@@ -684,3 +684,14 @@ Shipped as mc-pvp-ai-v14.zip (best.pt = ckpt_0008075). League-base checkpoint pr
 ~/data/gate/L_leaguebase_it7525.pt — checkpoints rotate with only 5 kept, keep_ckpt copies in
 ~/data/gate via /tmp/ckptkeep.sh watcher. KNOWN GAP: jitter tracking unimproved (hit rate 1.44
 vs jitter, share<=11 0.70) — unpredictable strafing is the next adaptation front.
+
+## 53. Post-ship plateau read (it8550, +1025 post-league)
+
+League adaptation gains were banked by ~+575; since then flat within noise (replay 1.68 vs 1.67
+hits/s, opp hits 5841 vs 5702, comboer taken 7051 vs 6913). Static exploiters get solved — the
+league must co-evolve (AlphaStar lesson). Next league iteration should target whatever v14 still
+loses to in the owner's live fights — his next recordings are the design input, don't guess.
+Pipeline ready: ~/data/merge_recs.sh rebuilds human2.npz from all jsonl in ~/data/recs
+(all three originals preserved there), then restart trainer. Jitter tracking flat at 1.42-1.44
+hits/s across +750 iters of pressure — structural ceiling for rhythmic-random targets under
+reaction delay, not a training-data problem; do not chase it as a primary metric.
