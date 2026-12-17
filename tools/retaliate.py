@@ -16,7 +16,7 @@ from mcpvp.rl.train import make_env
 
 
 def measure(path, kind="comboer", games=256, ticks=600):
-    dev='cuda' if __import__('torch').cuda.is_available() else 'cpu' if torch.cuda.is_available() else 'cpu'
+    dev = 'cuda' if torch.cuda.is_available() else 'cpu'
     net, ck = load(path, dev)
     cfg = ck['cfg']
     cfg['stages'] = yaml.safe_load(open(STAGES))['stages']
