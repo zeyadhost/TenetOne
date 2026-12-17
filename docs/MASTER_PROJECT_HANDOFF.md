@@ -651,3 +651,7 @@ no strafe reward. Training at it3555+/5.17B steps.
 - rush/replay: opp hits 6956→6315 (-9%), own hit rate 1.67→1.64, hit-race ratio 1.85x→2.0x. retaliate/comboer: taken 8356→7882 (-6%), connect unchanged 0.971/0.978, hits slightly down 0.899→0.882.
 - Verdict: small positive direction (fewer hits taken, tiny offense cost), within noise band of single-run probes — keep running, re-read at +800 (it6350); if flat, raise tradepen or kill.
 - Helper session (devin-2253d8ace2ac414f9c364b0137a284da, cpu-only) calibrated: rush/replay + retaliate measurements match gpu machine within noise. human2.npz transferred via private attachment (never committed). Role: gates/probes offload.
+
+## 49. tradepen 0.03 null result; escalated to 0.1
+
+- +800 iterations at tradepen 0.03: every probe metric back at baseline (opp hits 6955 vs 6956 pre, taken 8720 vs 8356) — the it5850 dip was noise. Verdict: dose too weak to matter. Escalated to tradepen 0.1 at it6425 (8.67B steps) with cowardice watch (hits_per_ep, ep_len). Reference `~/data/gate/L_pre_tp01.pt` = ckpt_0006350. Probe scheduled it6750.
