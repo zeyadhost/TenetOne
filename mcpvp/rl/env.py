@@ -405,7 +405,7 @@ class DuelEnv:
 # --------------------------------------------------------------------------- bots
 # Scripted opponents: curriculum targets and fixed yardsticks for evaluation only.
 # They never produce training labels and are not part of the learned policy.
-BOTS = ("idle", "chaser", "strafer", "rusher", "circler", "comboer")
+BOTS = ("idle", "chaser", "strafer", "rusher", "circler", "comboer", "punisher", "spacer", "jitter")
 
 
 def _bin(target, bins):
@@ -489,6 +489,28 @@ def _replay_state(env: DuelEnv, side: int, rng: np.random.Generator):
     return st
 
 
+def _exploiter_state(env: DuelEnv, side: int, rng: np.random.Generator):
+    """Persistent state for the exploiter league bots: whiff memory, strafe/jitter rhythm."""
+    allst = getattr(env, "_exploiter_state", None)
+    if allst is None or side not in allst or allst[side]["whiff_age"].shape[0] != env.n:
+        if allst is None:
+            allst = {}
+            env._exploiter_state = allst
+        allst[side] = dict(whiff_age=np.full(env.n, 10**9, np.int64),
+                           strafe_dir=np.ones(env.n, np.int64), strafe_ticks=np.zeros(env.n, np.int64),
+                           fwd_ticks=np.zeros(env.n, np.int64), fwd=np.full(env.n, 2, np.int64),
+                           prev_t=np.full(env.n, 10**9, np.int64))
+    st = allst[side]
+    new = env.sim.t < st["prev_t"]
+    if new.any():
+        st["whiff_age"][new] = 10**9
+        st["strafe_ticks"][new] = 0
+        st["fwd_ticks"][new] = 0
+        st["fwd"][new] = 2
+    st["prev_t"] = env.sim.t.copy()
+    return st
+
+
 def bot_actions(kind: str, env: DuelEnv, side: int, rng: np.random.Generator):
     n = env.n
     a = np.zeros((n, 9), np.int64)
@@ -564,6 +586,59 @@ def bot_actions(kind: str, env: DuelEnv, side: int, rng: np.random.Generator):
         # air swings at nothing are noise, and the hand model turns attempts into swings
         a[:, 5] = (raw[:, 5] == 1) & (env.dist[:, side] < 4.5)
         st["pos"] = pos + 1
+    if kind in ("punisher", "spacer", "jitter"):
+        # Exploiter league: opponents built to punish the policy's habits, not to play fair.
+        # They read ground-truth swing/stun state — they are training sparring partners,
+        # and their job is to be maximally annoying in one specific way each.
+        st = _exploiter_state(env, side, rng)
+        opp = 1 - side
+        d = env.dist[:, side]
+        my_reach = env.sim.reach[:, side]
+        op_reach = env.sim.reach[:, opp]
+        swing_ev = env.sim.ev.get("swing", np.zeros((n, 2), bool))
+        hit_ev = env.sim.ev.get("hit", np.zeros((n, 2), bool))
+        whiffed = swing_ev[:, opp] & ~hit_ev[:, opp] & (d < op_reach + 2.5)
+        st["whiff_age"] = np.where(whiffed, 0, st["whiff_age"] + 1)
+
+        # shared strafe rhythm: direction held a few ticks, re-picked on expiry
+        pick = st["strafe_ticks"] == 0
+        if pick.any():
+            st["strafe_dir"][pick] = np.where(rng.random(int(pick.sum())) < 0.5, 0, 2)
+            span = (3, 9) if kind == "jitter" else (5, 15)
+            st["strafe_ticks"][pick] = rng.integers(span[0], span[1], int(pick.sum()))
+        st["strafe_ticks"] = np.maximum(st["strafe_ticks"] - 1, 0)
+        a[:, 1] = np.where(d < 7.0, st["strafe_dir"], 1)
+
+        if kind == "punisher":
+            # Bait at the edge of the opponent's reach, dash in for a few ticks after a whiff.
+            punish = st["whiff_age"] <= 6
+            too_close = d < op_reach + 0.3
+            far = d > op_reach + 2.2
+            a[:, 0] = np.where(punish, 2, np.where(too_close, 0, np.where(far, 2, 1)))
+            a[:, 3] = punish | far
+            a[:, 5] = close & (punish | (rng.random(n) < 0.15)) & (rng.random(n) < 0.6)
+        if kind == "spacer":
+            # Never trades: only commits while the opponent is kb-stunned or hurt-flashing,
+            # otherwise holds the gap just outside its reach.
+            adv = (env.kb_stun[:, opp] > 0) | (env.hurt[:, opp] > 4) | (st["whiff_age"] <= 8)
+            too_close = d < op_reach + 0.4
+            far = d > op_reach + 1.4
+            a[:, 0] = np.where(adv & (d < my_reach + 1.5), 2,
+                               np.where(too_close & ~adv, 0, np.where(far, 2, 1)))
+            a[:, 3] = adv | far
+            a[:, 5] = close & adv & (rng.random(n) < 0.6)
+        if kind == "jitter":
+            # Unpredictable target: strafe flips every few ticks, forward pressure stutters,
+            # hops irregularly. Attacks whenever in range — it is a tracking exercise, not a coward.
+            fpick = st["fwd_ticks"] == 0
+            if fpick.any():
+                u = rng.random(int(fpick.sum()))
+                st["fwd"][fpick] = np.where(u < 0.7, 2, np.where(u < 0.85, 1, 0))
+                st["fwd_ticks"][fpick] = rng.integers(4, 12, int(fpick.sum()))
+            st["fwd_ticks"] = np.maximum(st["fwd_ticks"] - 1, 0)
+            a[:, 0] = st["fwd"]
+            a[:, 3] = st["fwd"] == 2
+            a[:, 2] = (rng.random(n) < 0.04) & (d < 6.0)
     if kind == "strafer":
         phase = ((env.sim.t // 12) + np.arange(n)) % 3
         a[:, 1] = np.where(close, phase, 1)
