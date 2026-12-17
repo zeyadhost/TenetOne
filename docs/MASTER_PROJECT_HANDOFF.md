@@ -631,3 +631,10 @@ no strafe reward. Training at it3555+/5.17B steps.
 - retaliate vs comboer: hits taken 9874→7639 (-23%), connect within10/20 0.86/0.885→0.969/0.978, hits within10/20 0.772/0.814→0.882/0.923, retaken 9001→6144 (-32%), expired_no_connect 19→3. humancheck still passes human.
 - Action-distribution verification on human obs states: pre-BC strafe marginal [0.01,0.973,0.017] (never strafed); post-BC matches human [0.18,0.59,0.23] exactly. BC nll converged ~0.04 without entropy collapse (ent ~5.0 stable), train_win steady.
 - Interpretation: human movement habits (strafing) make the policy much harder to hit AND the RL outcome rewards keep combat performance — style anchor + outcome optimization. Next: compound to ~it4800-5000, then full gates (2000-game vs v9, Grim validation) and package v13.
+
+## 46. v13 packaged (it4900, BC+kbstun line)
+
+- Gates: 2000-game vs v9 = 88.0% win / 11.1% loss / 0.9% draw; hit dominance strong (12.3 vs 7.7 hits/game, combo_share 0.383 vs 0.036). Winrate slightly below v12's 91% — expected: strafing is wasted motion vs a straight-line bot, but massively wins vs moving opponents. humancheck passes human. rush vs replay at it4900: 1.67 hits/s, opp hits 6652, gap<=11 0.81, hit dist 2.17.
+- Package mc-pvp-ai-v13.zip delivered 2026-12-17 ~00:15 UTC. Candidate `~/data/gate/L_v13cand.pt` = ckpt_0004900.
+- INCIDENT: data/human.npz + human2.npz were accidentally committed in 1ee789e (git add -A) despite the standing rule; untracked in a fix commit but still visible in that commit in public history. User informed; purge of history awaits his decision.
+- Grim boxing revalidation for v13 started in parallel (gbox13).
