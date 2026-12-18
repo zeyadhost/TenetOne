@@ -500,6 +500,7 @@ def _exploiter_state(env: DuelEnv, side: int, rng: np.random.Generator):
                            strafe_dir=np.ones(env.n, np.int64), strafe_ticks=np.zeros(env.n, np.int64),
                            fwd_ticks=np.zeros(env.n, np.int64), fwd=np.full(env.n, 2, np.int64),
                            my_hit_t=np.full(env.n, -10**9, np.int64),
+                           got_hit_t=np.full(env.n, -10**9, np.int64),
                            p_close=np.full(env.n, 0.3), p_far=np.full(env.n, 2.0),
                            p_aggr=np.full(env.n, 0.6), p_jump=np.zeros(env.n), p_span=np.zeros((env.n, 2), np.int64),
                            prev_t=np.full(env.n, 10**9, np.int64))
@@ -512,6 +513,7 @@ def _exploiter_state(env: DuelEnv, side: int, rng: np.random.Generator):
         st["fwd_ticks"][new] = 0
         st["fwd"][new] = 2
         st["my_hit_t"][new] = -10**9
+        st["got_hit_t"][new] = -10**9
         # exploiter parameters randomize every fight: a fixed exploiter gets solved once,
         # a distribution of them is a moving target that can't be memorized
         st["p_close"][new] = rng.uniform(0.15, 0.6, k)
@@ -647,7 +649,12 @@ def bot_actions(kind: str, env: DuelEnv, side: int, rng: np.random.Generator):
         # jump-resetting: the operator's counter to kb-lock combos, learned from his recordings.
         # airborne victims take altered knockback arcs — opponents that jump break combo metronomes,
         # forcing hit timing to adapt to jump rhythm instead of fixed immunity windows
-        a[:, 2] = (d < 5.0) & (rng.random(n) < st["p_jump"])
+        st["got_hit_t"] = np.where(hit_ev[:, opp], env.sim.t, st["got_hit_t"])
+        just_hit = (env.sim.t - st["got_hit_t"]) <= 3
+        # reactive jump-reset: jumping specifically as hits land is the real mechanic —
+        # random hopping is the diluted version, this is how he actually broke the combos
+        react = just_hit & (rng.random(n) < np.minimum(1.0, st["p_jump"] * 2.5))
+        a[:, 2] = (d < 5.0) & ((rng.random(n) < st["p_jump"]) | react)
 
         if kind == "punisher":
             # Bait at the edge of the opponent's reach, dash in for a few ticks after a whiff.
