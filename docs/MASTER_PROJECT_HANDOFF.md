@@ -715,3 +715,11 @@ ticks before the hit lands, humans dodge on it, the policy cannot because it nev
 Adding it requires OBS_DIM change = incompatible checkpoints = full retrain, so it belongs in
 the eventual big-model redesign as ONE retraining event: bigger model + swing-telegraph obs +
 all current machinery. Owner decision pending; current line maximized until he says go.
+
+## 56. Randomized exploiters live (it10750)
+
+Elo curve bent flat after finisher adaptation banked (1908-1915 oscillation). Exploiters all
+eval-solved (1.0). Response: per-fight parameter randomization — bait distances, hold bands,
+aggression, strafe-flip spans drawn per round, so exploiters are a distribution, not scripts.
+League co-evolution without writing new bots each cycle. Trainer restarted it10750 / 13.87B.
+combo_len hit 1.35 (new high) before restart; combo_taken pinned 1.1.
