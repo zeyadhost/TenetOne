@@ -703,3 +703,15 @@ getting cooked, this is by far the strongest"). Compare v13: lost series 1-4, be
 100-86. The exploiter league adaptation is user-perceptible, not just sim-measurable. Recording
 CKingsley-20261218-023125.jsonl promised but not yet received — when it lands: merge_recs.sh,
 restart trainer, analyze where his 64 hits came from as league v2 design input.
+
+## 55. Measurement saturation + the swing-telegraph insight (it9800s)
+
+Head-to-head self-play matches vs v14 saturate: they oscillate 50-58% regardless of real
+improvement, because near-equilibrium self-play compresses win rates and 200-game noise is +-5%.
+Elo-vs-pool is the only cheap informative trend (1876 -> 1898 over the night, still climbing).
+Stopped burning GPU on repetitive matches. STRUCTURAL INSIGHT parked for the big retrain: the
+obs lacks the opponent's swing telegraph — in real Minecraft the arm swing is visible ~5-10
+ticks before the hit lands, humans dodge on it, the policy cannot because it never sees it.
+Adding it requires OBS_DIM change = incompatible checkpoints = full retrain, so it belongs in
+the eventual big-model redesign as ONE retraining event: bigger model + swing-telegraph obs +
+all current machinery. Owner decision pending; current line maximized until he says go.
