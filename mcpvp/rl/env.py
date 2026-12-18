@@ -405,7 +405,7 @@ class DuelEnv:
 # --------------------------------------------------------------------------- bots
 # Scripted opponents: curriculum targets and fixed yardsticks for evaluation only.
 # They never produce training labels and are not part of the learned policy.
-BOTS = ("idle", "chaser", "strafer", "rusher", "circler", "comboer", "punisher", "spacer", "jitter")
+BOTS = ("idle", "chaser", "strafer", "rusher", "circler", "comboer", "punisher", "spacer", "jitter", "finisher")
 
 
 def _bin(target, bins):
@@ -499,6 +499,7 @@ def _exploiter_state(env: DuelEnv, side: int, rng: np.random.Generator):
         allst[side] = dict(whiff_age=np.full(env.n, 10**9, np.int64),
                            strafe_dir=np.ones(env.n, np.int64), strafe_ticks=np.zeros(env.n, np.int64),
                            fwd_ticks=np.zeros(env.n, np.int64), fwd=np.full(env.n, 2, np.int64),
+                           my_hit_t=np.full(env.n, -10**9, np.int64),
                            prev_t=np.full(env.n, 10**9, np.int64))
     st = allst[side]
     new = env.sim.t < st["prev_t"]
@@ -507,6 +508,7 @@ def _exploiter_state(env: DuelEnv, side: int, rng: np.random.Generator):
         st["strafe_ticks"][new] = 0
         st["fwd_ticks"][new] = 0
         st["fwd"][new] = 2
+        st["my_hit_t"][new] = -10**9
     st["prev_t"] = env.sim.t.copy()
     return st
 
@@ -586,6 +588,30 @@ def bot_actions(kind: str, env: DuelEnv, side: int, rng: np.random.Generator):
         # air swings at nothing are noise, and the hand model turns attempts into swings
         a[:, 5] = (raw[:, 5] == 1) & (env.dist[:, side] < 4.5)
         st["pos"] = pos + 1
+    if kind == "finisher":
+        # The strictest teacher there is: a frame-perfect combo machine. It never swings into
+        # hurt immunity — it positions during the victim's immune ticks and attacks the exact
+        # frame immunity ends, sprint-chasing the knockback trajectory so the next hit is in
+        # range when it does. Being on the receiving end is what unbreakable combos feel like;
+        # escaping or preventing the first hit becomes the only survival strategy.
+        st = _exploiter_state(env, side, rng)
+        hit_ev = env.sim.ev.get("hit", np.zeros((n, 2), bool))
+        st["my_hit_t"] = np.where(hit_ev[:, side], env.sim.t, st["my_hit_t"])
+        immune = (env.sim.t - st["my_hit_t"]) < 10
+        d = env.dist[:, side]
+        reach = env.sim.reach[:, side]
+        # range discipline: sprint-chase beyond reach, hold inside it — overshooting to
+        # point-blank makes the angular tracking impossible, which is why humans w-tap.
+        a[:, 0] = np.where(d > reach - 0.6, 2, 1)
+        a[:, 3] = (d > reach + 0.4).astype(np.int64)
+        pick = st["strafe_ticks"] == 0
+        if pick.any():
+            st["strafe_dir"][pick] = np.where(rng.random(int(pick.sum())) < 0.5, 0, 2)
+            st["strafe_ticks"][pick] = rng.integers(4, 11, int(pick.sum()))
+        st["strafe_ticks"] = np.maximum(st["strafe_ticks"] - 1, 0)
+        a[:, 1] = np.where(env.dist[:, side] < 7.0, st["strafe_dir"], 1)
+        # swing only when the victim can actually be hurt: the immunity-frame disciplinarian
+        a[:, 5] = close & ~immune & (rng.random(n) < 0.85)
     if kind in ("punisher", "spacer", "jitter"):
         # Exploiter league: opponents built to punish the policy's habits, not to play fair.
         # They read ground-truth swing/stun state — they are training sparring partners,
