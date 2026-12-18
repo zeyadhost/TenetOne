@@ -750,3 +750,10 @@ Next: scripted opponents need jump behavior too — replay alone (10% share) may
 League exploiters draw per-fight jump propensity 0-45% in close combat; comboer jump rate 0.005->0.18
 matching the operator's evolved meta. The policy must now learn hit timing against airborne victims —
 the counter-counter to jump-resetting. This is the v16 mission.
+
+### 59a. Reactive jump-reset (it11800)
+
+Jumping upgraded from random hops to hit-reactive: exploiters jump within 3 ticks of being hit,
+probability scaled by per-fight jump propensity. Victim airborne fraction 0.51 matches his recorded 0.46.
+Elo artifact warning: jumping opponents attack worse, inflating pool elo — trust only fixed-yardstick
+probes (rush vs jumping comboer, baseline it11475: 1.65 hits/s, opp hits 6749) for adaptation signal.
