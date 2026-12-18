@@ -695,3 +695,11 @@ Pipeline ready: ~/data/merge_recs.sh rebuilds human2.npz from all jsonl in ~/dat
 (all three originals preserved there), then restart trainer. Jitter tracking flat at 1.42-1.44
 hits/s across +750 iters of pressure — structural ceiling for rhythmic-random targets under
 reaction delay, not a training-data problem; do not chase it as a primary metric.
+
+## 54. v14 live verdict: 100-64, operator "cooked", strongest by far (2026-12-18)
+
+First live fight: round 1 Agent 100 - CKingsley 64, he left after one round ("i was legit
+getting cooked, this is by far the strongest"). Compare v13: lost series 1-4, best round margin
+100-86. The exploiter league adaptation is user-perceptible, not just sim-measurable. Recording
+CKingsley-20261218-023125.jsonl promised but not yet received — when it lands: merge_recs.sh,
+restart trainer, analyze where his 64 hits came from as league v2 design input.
