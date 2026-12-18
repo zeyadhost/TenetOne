@@ -500,15 +500,24 @@ def _exploiter_state(env: DuelEnv, side: int, rng: np.random.Generator):
                            strafe_dir=np.ones(env.n, np.int64), strafe_ticks=np.zeros(env.n, np.int64),
                            fwd_ticks=np.zeros(env.n, np.int64), fwd=np.full(env.n, 2, np.int64),
                            my_hit_t=np.full(env.n, -10**9, np.int64),
+                           p_close=np.full(env.n, 0.3), p_far=np.full(env.n, 2.0),
+                           p_aggr=np.full(env.n, 0.6), p_span=np.zeros((env.n, 2), np.int64),
                            prev_t=np.full(env.n, 10**9, np.int64))
     st = allst[side]
     new = env.sim.t < st["prev_t"]
     if new.any():
+        k = int(new.sum())
         st["whiff_age"][new] = 10**9
         st["strafe_ticks"][new] = 0
         st["fwd_ticks"][new] = 0
         st["fwd"][new] = 2
         st["my_hit_t"][new] = -10**9
+        # exploiter parameters randomize every fight: a fixed exploiter gets solved once,
+        # a distribution of them is a moving target that can't be memorized
+        st["p_close"][new] = rng.uniform(0.15, 0.6, k)
+        st["p_far"][new] = rng.uniform(1.2, 2.6, k)
+        st["p_aggr"][new] = rng.uniform(0.45, 0.9, k)
+        st["p_span"][new] = np.stack([rng.integers(2, 5, k), rng.integers(6, 13, k)], 1)
     st["prev_t"] = env.sim.t.copy()
     return st
 
@@ -630,29 +639,29 @@ def bot_actions(kind: str, env: DuelEnv, side: int, rng: np.random.Generator):
         pick = st["strafe_ticks"] == 0
         if pick.any():
             st["strafe_dir"][pick] = np.where(rng.random(int(pick.sum())) < 0.5, 0, 2)
-            span = (3, 9) if kind == "jitter" else (5, 15)
-            st["strafe_ticks"][pick] = rng.integers(span[0], span[1], int(pick.sum()))
+            lo, hi = st["p_span"][pick, 0], st["p_span"][pick, 1]
+            st["strafe_ticks"][pick] = (lo + rng.random(int(pick.sum())) * (hi - lo)).astype(np.int64)
         st["strafe_ticks"] = np.maximum(st["strafe_ticks"] - 1, 0)
         a[:, 1] = np.where(d < 7.0, st["strafe_dir"], 1)
 
         if kind == "punisher":
             # Bait at the edge of the opponent's reach, dash in for a few ticks after a whiff.
             punish = st["whiff_age"] <= 6
-            too_close = d < op_reach + 0.3
-            far = d > op_reach + 2.2
+            too_close = d < op_reach + st["p_close"]
+            far = d > op_reach + st["p_far"]
             a[:, 0] = np.where(punish, 2, np.where(too_close, 0, np.where(far, 2, 1)))
             a[:, 3] = punish | far
-            a[:, 5] = close & (punish | (rng.random(n) < 0.15)) & (rng.random(n) < 0.6)
+            a[:, 5] = close & (punish | (rng.random(n) < 0.15)) & (rng.random(n) < st["p_aggr"])
         if kind == "spacer":
             # Never trades: only commits while the opponent is kb-stunned or hurt-flashing,
             # otherwise holds the gap just outside its reach.
             adv = (env.kb_stun[:, opp] > 0) | (env.hurt[:, opp] > 4) | (st["whiff_age"] <= 8)
-            too_close = d < op_reach + 0.4
-            far = d > op_reach + 1.4
+            too_close = d < op_reach + st["p_close"]
+            far = d > op_reach + st["p_far"] * 0.7
             a[:, 0] = np.where(adv & (d < my_reach + 1.5), 2,
                                np.where(too_close & ~adv, 0, np.where(far, 2, 1)))
             a[:, 3] = adv | far
-            a[:, 5] = close & adv & (rng.random(n) < 0.6)
+            a[:, 5] = close & adv & (rng.random(n) < st["p_aggr"])
         if kind == "jitter":
             # Unpredictable target: strafe flips every few ticks, forward pressure stutters,
             # hops irregularly. Attacks whenever in range — it is a tracking exercise, not a coward.
