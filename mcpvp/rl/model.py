@@ -6,7 +6,7 @@ from mcpvp.rl.env import ACTION_DIMS, OBS_DIM
 
 
 # Named model sizes, so checkpoints of different capacity can be told apart and compared.
-SIZES = {"small": (256, 256), "medium": (512, 512, 512), "large": (1024, 1024, 1024, 1024)}
+SIZES = {"small": (256, 256), "medium": (512, 512, 512), "large": (1024, 1024, 1024, 1024), "xl": (2048, 2048, 2048, 2048)}
 
 
 def layers(hidden):
