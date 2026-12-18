@@ -723,3 +723,15 @@ eval-solved (1.0). Response: per-fight parameter randomization — bait distance
 aggression, strafe-flip spans drawn per round, so exploiters are a distribution, not scripts.
 League co-evolution without writing new bots each cycle. Trainer restarted it10750 / 13.87B.
 combo_len hit 1.35 (new high) before restart; combo_taken pinned 1.1.
+
+## 57. v15 shipped with disclosure + key_cost correction (it11200/it11225)
+
+v15 = ckpt_0011200. Probes vs v14: hit within10 0.845->0.875, within20 0.89->0.912, expired_no_connect
+26->11, replay hits/s 1.67->1.72; defense flat. INCREMENT not leap — reported as such.
+humancheck FAILED one metric: key_changes_per_s 12.68 vs limit 12 (v14 was 9.17) — jitter-exploiter
+pressure trained rapid strafe-flip mirroring. Shipped anyway per owner's no-crazy-flags standard
+(strafe keys not packet-visible as presses, marginal not insane) WITH full disclosure. Correction:
+key_cost 5.0e-3 -> 7.5e-3 (was already 2.5x default), trainer restarted it11225. Watch: smoothing
+vs performance tradeoff over next hundreds of iterations. Elo plateaued in 1910-1918 band for
+hours — current-model inputs squeezed; big-model retrain increasingly the only leap left, owner
+has the decision.
