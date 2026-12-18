@@ -735,3 +735,12 @@ key_cost 5.0e-3 -> 7.5e-3 (was already 2.5x default), trainer restarted it11225.
 vs performance tradeoff over next hundreds of iterations. Elo plateaued in 1910-1918 band for
 hours — current-model inputs squeezed; big-model retrain increasingly the only leap left, owner
 has the decision.
+
+## 58. The jump-reset exploit discovered (it11475)
+
+v15 lost 0-5 live to the operator (rounds 81-95, consistent). Recording analysis vs his cooked fight:
+jump_frac 0.085 -> 0.464, hits_per_s 2.06 -> 4.29, sprint back to 0.987. HE LEARNED JUMP-RESETTING —
+jumping as hits land breaks the kb-lock combos depend on. Not bot regression: human adaptation.
+This is the arms race working as designed. Response: recording merged (38421 ticks total BC data),
+trainer restarted it11475. Sim models vy-dependent vertical kb so counter-counter is learnable.
+Next: scripted opponents need jump behavior too — replay alone (10% share) may be too thin exposure.
