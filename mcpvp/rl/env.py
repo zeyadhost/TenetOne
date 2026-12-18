@@ -501,7 +501,7 @@ def _exploiter_state(env: DuelEnv, side: int, rng: np.random.Generator):
                            fwd_ticks=np.zeros(env.n, np.int64), fwd=np.full(env.n, 2, np.int64),
                            my_hit_t=np.full(env.n, -10**9, np.int64),
                            p_close=np.full(env.n, 0.3), p_far=np.full(env.n, 2.0),
-                           p_aggr=np.full(env.n, 0.6), p_span=np.zeros((env.n, 2), np.int64),
+                           p_aggr=np.full(env.n, 0.6), p_jump=np.zeros(env.n), p_span=np.zeros((env.n, 2), np.int64),
                            prev_t=np.full(env.n, 10**9, np.int64))
     st = allst[side]
     new = env.sim.t < st["prev_t"]
@@ -517,6 +517,7 @@ def _exploiter_state(env: DuelEnv, side: int, rng: np.random.Generator):
         st["p_close"][new] = rng.uniform(0.15, 0.6, k)
         st["p_far"][new] = rng.uniform(1.2, 2.6, k)
         st["p_aggr"][new] = rng.uniform(0.45, 0.9, k)
+        st["p_jump"][new] = rng.uniform(0.0, 0.45, k)
         st["p_span"][new] = np.stack([rng.integers(2, 5, k), rng.integers(6, 13, k)], 1)
     st["prev_t"] = env.sim.t.copy()
     return st
@@ -575,7 +576,7 @@ def bot_actions(kind: str, env: DuelEnv, side: int, rng: np.random.Generator):
         a[can_click, 5] = 1
         st["click_wait"][can_click] = rng.integers(0, 3, int(can_click.sum()))
         st["click_wait"] = np.where(can_click, st["click_wait"], np.maximum(st["click_wait"] - 1, 0))
-        a[:, 2] = close & (rng.random(n) < 0.005)
+        a[:, 2] = close & (rng.random(n) < 0.18)
     if kind == "replay":
         rd = _replay_data()
         st = _replay_state(env, side, rng)
@@ -643,6 +644,10 @@ def bot_actions(kind: str, env: DuelEnv, side: int, rng: np.random.Generator):
             st["strafe_ticks"][pick] = (lo + rng.random(int(pick.sum())) * (hi - lo)).astype(np.int64)
         st["strafe_ticks"] = np.maximum(st["strafe_ticks"] - 1, 0)
         a[:, 1] = np.where(d < 7.0, st["strafe_dir"], 1)
+        # jump-resetting: the operator's counter to kb-lock combos, learned from his recordings.
+        # airborne victims take altered knockback arcs — opponents that jump break combo metronomes,
+        # forcing hit timing to adapt to jump rhythm instead of fixed immunity windows
+        a[:, 2] = (d < 5.0) & (rng.random(n) < st["p_jump"])
 
         if kind == "punisher":
             # Bait at the edge of the opponent's reach, dash in for a few ticks after a whiff.
