@@ -744,3 +744,9 @@ jumping as hits land breaks the kb-lock combos depend on. Not bot regression: hu
 This is the arms race working as designed. Response: recording merged (38421 ticks total BC data),
 trainer restarted it11475. Sim models vy-dependent vertical kb so counter-counter is learnable.
 Next: scripted opponents need jump behavior too — replay alone (10% share) may be too thin exposure.
+
+## 59. Opponents jump-reset now (it11475, same evening)
+
+League exploiters draw per-fight jump propensity 0-45% in close combat; comboer jump rate 0.005->0.18
+matching the operator's evolved meta. The policy must now learn hit timing against airborne victims —
+the counter-counter to jump-resetting. This is the v16 mission.
