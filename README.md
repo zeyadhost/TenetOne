@@ -6,7 +6,7 @@
 
 [quickstart](#quickstart) · [architecture](#architecture) · [training](#training) · [evaluation](#evaluation) · [checkpoints](https://github.com/zeyadhost/TenetOne/releases/tag/checkpoints-2026-12-15)
 
-![TenetOne training telemetry](docs/images/training-telemetry.png)
+![TenetOne training telemetry](docs/images/training-telemetry.png?v=2)
 
 </div>
 
@@ -51,7 +51,7 @@ bursts and tracking opponents who attack from the side.
 
 ## Architecture
 
-![TenetOne policy architecture](docs/images/architecture.png)
+![TenetOne policy architecture](docs/images/architecture.png?v=2)
 
 The large duel policy is intentionally simple:
 
@@ -105,7 +105,7 @@ change nested PPO or reward values, copy and edit the config file.
 
 ## Evaluation
 
-![TenetOne simulator evaluation snapshot](docs/images/evaluation-snapshot.png)
+![TenetOne simulator evaluation snapshot](docs/images/evaluation-snapshot.png?v=2)
 
 This is a real evaluation snapshot, not a benchmark cleaned up for the front page. The
 current experimental large checkpoint is stronger than `v9` in open boxing, but weaker in
