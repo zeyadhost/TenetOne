@@ -16,12 +16,12 @@ human hand model, and strong opinions about sprint resets.
 
 Three pieces of engineering fitted together:
 
-1. **A fast 1.8.9 simulator** — vectorised movement, melee, knockback, latency and
+1. **A fast 1.8.9 simulator**: vectorised movement, melee, knockback, latency and
    rendering delay, checked against the real server classes with golden traces.
-2. **A reinforcement-learning system** — PPO, mirror self-play, a league of historical
+2. **A reinforcement-learning system**: PPO, mirror self-play, a league of historical
    snapshots and scripted exploiter opponents, behaviour cloning from human recordings,
    and policy distillation across model generations.
-3. **A live protocol client** — the same checkpoint joins a vanilla 1.8.9 server and
+3. **A live protocol client**: the same checkpoint joins a vanilla 1.8.9 server and
    plays using ordinary client inputs: movement keys, mouse motion, sprint/sneak packets,
    swings and block placement.
 
@@ -39,7 +39,7 @@ TenetOne is a working research project, not a finished competitive player.
 | Open-ground boxing | Working in training, live play and evaluation |
 | Human-like input constraints | Implemented and continuously measured |
 | Human-style behaviour cloning | Working; the policy trains against recordings of real human play |
-| Swing-telegraph reading | Live since the xxl generation — the policy sees the opponent's arm |
+| Swing-telegraph reading | Live since the xxl generation; the policy sees the opponent's arm |
 | Block bridging | Trained policy; strong in simulation, basic live |
 | Projectiles, potions, teams, terrain combat | Not implemented |
 | Recurrent opponent memory | Not implemented |
@@ -62,7 +62,7 @@ The policy is intentionally simple:
 
 The action space is close to what a player physically controls. Forward/back, strafe,
 jump, sprint, sneak, attack and use are small categorical heads. Mouse movement is binned
-— 13 yaw bins, 9 pitch bins — so the policy learns human-scale turns rather than exact
+(13 yaw bins, 9 pitch bins), so the policy learns human-scale turns rather than exact
 servo control.
 
 The observation vector contains nothing a player couldn't see: no server-side health
@@ -105,10 +105,10 @@ its own environment and curriculum in [`configs/bridge.yaml`](configs/bridge.yam
 
 Evaluation is three separate gates, and a checkpoint ships only when all three pass:
 
-1. **Fixed-yardstick probes** — hit rate, combo consistency and hits taken against frozen
+1. **Fixed-yardstick probes**: hit rate, combo consistency and hits taken against frozen
    opponents, comparable across generations;
-2. **Human-likeness checks** — click rates, turn speeds and key-churn inside human ranges;
-3. **Live-server behaviour** — real fights against real players on a vanilla server.
+2. **Human-likeness checks**: click rates, turn speeds and key-churn inside human ranges;
+3. **Live-server behaviour**: real fights against real players on a vanilla server.
 
 ```bash
 # Head-to-head in the simulator.
@@ -170,7 +170,7 @@ Without GitHub CLI, download `large_v9.pt` manually from the
 
 Then join `localhost:25565` with a Minecraft 1.8.9 client. `play.py` downloads the exact
 vanilla 1.8.9 server jar if it is missing, builds the arena, kits both players and
-referees rounds. By default it records your side of the fight into `recordings/` — a
+referees rounds. By default it records your side of the fight into `recordings/`, a
 local relay, not a client mod; nothing is uploaded anywhere. Use `--no-record` to disable.
 
 For a walled armored duel instead of boxing, use `--mode duel`.
@@ -205,7 +205,7 @@ inference or `mcpvp.live.agent` for a real server rather than hand-building tens
   --config configs/duel.yaml \
   --set hidden=small workers=1 n_envs=256 total_steps=2e5 run_dir=runs/smoke
 
-# Serious run — resumes automatically from the newest checkpoint in run_dir.
+# Serious run; resumes automatically from the newest checkpoint in run_dir.
 nohup .venv/bin/python -m mcpvp.rl.train \
   --config configs/duel.yaml \
   --set hidden=medium stage=combo run_dir=runs/duel total_steps=2e9 workers=4 \
