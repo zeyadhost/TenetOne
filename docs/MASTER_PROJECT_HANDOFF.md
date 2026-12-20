@@ -757,3 +757,20 @@ Jumping upgraded from random hops to hit-reactive: exploiters jump within 3 tick
 probability scaled by per-fight jump propensity. Victim airborne fraction 0.51 matches his recorded 0.46.
 Elo artifact warning: jumping opponents attack worse, inflating pool elo — trust only fixed-yardstick
 probes (rush vs jumping comboer, baseline it11475: 1.65 hits/s, opp hits 6749) for adaptation signal.
+
+## 60. The xxl retrain (it0, Dec 20 morning — operator approved)
+
+v-line frozen at it12625/16.1B ticks after 5 flat probe cycles proved the 6.5M brain cannot
+counter jump-resetting: the counterplay is a timing read on the opponent's arm swing, and the
+swing telegraph was never in the observations. Operator's word given 2026-12-20 morning, with
+two standing rules: never idle, and size capacity beyond need so this wall never recurs.
+
+xxl = 4x3072 MLP, 57,240,615 params (9x the v-line). OBS_DIM 64->69: opponent swing memory at
+lags 1/2/4, ticks-since-opp-swing, swing-age relative to click gap. T4 benchmark: fwd+bwd
+327ms per 8192-batch vs 40ms for large — real training throughput 17k ticks/s (~1.5B/day).
+human2.npz rebuilt at 69 dims from all 5 recordings (38,421 ticks / 26,191 valid).
+fit_obs() widens old 64-dim checkpoints for probes but arch mismatch means v-line checkpoints
+cannot join the xxl self-play pool. Same recipe otherwise: config_combo11.yaml, bc_coef 0.05,
+full exploiter league + reactive jump-resetters live from iteration zero — the baby grows up
+knowing jump-resetting exists. run_dir runs/xxl_v1. Watchdog scripts updated to the new run dir,
+cron restart protection active. v-line fallback checkpoints in ~/data/gate (keep_v16cand_it12625.pt).
