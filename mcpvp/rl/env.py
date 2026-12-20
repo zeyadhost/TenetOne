@@ -18,7 +18,7 @@ YAW_BINS = np.array([-45, -20, -10, -5, -2, -0.5, 0, 0.5, 2, 5, 10, 20, 45], np.
 PITCH_BINS = np.array([-20, -8, -3, -1, 0, 1, 3, 8, 20], np.float32)
 # forward, strafe, jump, sprint, sneak, attack, use, yaw, pitch
 ACTION_DIMS = (3, 3, 2, 2, 2, 2, 2, len(YAW_BINS), len(PITCH_BINS))
-OBS_DIM = 64
+OBS_DIM = 69
 MEM = 5  # ticks of the opponent's perceived motion kept in mind
 
 # Median forward speed after landing a clean hit in the owner's boxing recording, blocks/s
@@ -142,6 +142,8 @@ class DuelEnv:
         self.raw = np.zeros((n, 2), bool)                 # players without hand and eye limits
         self.run = np.zeros((n, 2), np.int32)             # hits landed since last being hit
         self.ov_mem = np.zeros((n, 2, MEM, 3))            # opponent's perceived step per tick, newest first
+        self.sw_mem = np.zeros((n, 2, MEM))               # opponent swing events, newest first — the arm telegraph
+        self.opp_sw_age = np.zeros((n, 2), np.int32)        # ticks since the opponent last swung
         self.opp_run = np.zeros((n, 2), np.int32)         # hits taken since last landing one
         self.turn = np.zeros((n, 2, 2))                   # current yaw and pitch rate, degrees/tick
         self.click_wait = np.zeros((n, 2), np.int32)
@@ -189,6 +191,8 @@ class DuelEnv:
 
     def reset_motor(self, mask):
         self.ov_mem[mask] = 0.0
+        self.sw_mem[mask] = 0.0
+        self.opp_sw_age[mask] = 99
         """Hands at rest: no turn in progress, no keys held, ready to click."""
         self.turn[mask] = 0.0
         self.click_wait[mask] = 0
@@ -269,6 +273,10 @@ class DuelEnv:
         reads a trajectory from. Nothing here is newer than the delayed view itself."""
         self.ov_mem = np.roll(self.ov_mem, 1, 2)
         self.ov_mem[:, :, 0] = np.clip(self.opp - self.opp_prev, -1.0, 1.0)
+        self.sw_mem = np.roll(self.sw_mem, 1, 2)
+        opp_sw = self.sim.ev.get("swing", np.zeros((self.n, 2), bool))[:, ::-1]
+        self.sw_mem[:, :, 0] = opp_sw
+        self.opp_sw_age = np.where(opp_sw, 0, np.minimum(self.opp_sw_age + 1, 99))
 
     def obs(self):
         s, r = self.sim, self.rules
@@ -311,6 +319,11 @@ class DuelEnv:
             lf * POS_SCALE, lr * POS_SCALE, np.clip(self.lead_dist - s.reach, -3, 3) / 3.0,
             np.clip(self.lead_yaw_err / 30.0, -1, 1), np.clip(self.lead_yaw_err / 5.0, -1, 1),
             np.clip(self.lead_pitch_err / 30.0, -1, 1),
+            # swing telegraph: the opponent's arm is visible before their rhythm lands.
+            # reading it is what jump-reset timing and hit-selecting actually are.
+            self.sw_mem[:, :, 1], self.sw_mem[:, :, 2], self.sw_mem[:, :, 4],
+            self.opp_sw_age / 20.0,
+            np.clip(self.opp_sw_age - self.hm.click_gap[0], 0, 20) / 20.0,
         ]
         o = np.stack([np.asarray(c, np.float32) for c in cols], -1)
         assert o.shape[-1] == OBS_DIM
