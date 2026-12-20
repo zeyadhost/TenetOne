@@ -51,7 +51,7 @@ bursts and tracking opponents who attack from the side.
 
 ## Architecture
 
-![TenetOne policy architecture](docs/images/architecture-xxl.png)
+![TenetOne policy architecture](docs/images/architecture-xxl-v2.png)
 
 The large duel policy is intentionally simple:
 
