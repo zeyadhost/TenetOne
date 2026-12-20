@@ -774,3 +774,21 @@ cannot join the xxl self-play pool. Same recipe otherwise: config_combo11.yaml, 
 full exploiter league + reactive jump-resetters live from iteration zero — the baby grows up
 knowing jump-resetting exists. run_dir runs/xxl_v1. Watchdog scripts updated to the new run dir,
 cron restart protection active. v-line fallback checkpoints in ~/data/gate (keep_v16cand_it12625.pt).
+
+## 61. Distillation crushed the valley (Dec 20, hour 4 of xxl)
+
+scripts/distill.py (built sessions earlier for exactly this) copies teacher->student action
+distributions AND value estimates on positions both play, with student-steering correction
+(DAgger-style, share ramps to 0.8). Teacher keep_v16cand_it12625.pt (64-dim, fit_obs zero-pads
+to 69), student xxl ckpt_0000025. First attempt OOM'd sharing the T4 with the trainer — run
+distill with the trainer paused, cron disabled, then restore. 5600 iterations, 45 min:
+final kl ~0.094, value mse 0.024.
+
+Result at RL hour zero: comboer 1.49 hits/s / share<=11 0.73, replay 1.60 / opp hits 6139 / 0.78 —
+~90% of v15 parity (1.65/0.80, 1.70/5900/0.82) before the first real iteration. The 16.1B ticks
+transferred. From here every iteration is territory past the old ceiling: a 57M brain with swing
+vision against the full reactive-jump league. 90-second smoke test first proved the transfer
+(0.17 -> 1.43 hits/s) — always smoke-test distill before committing the full run.
+
+Watch for: post-distill PPO dip (update disruption before improvement), then the parity crossing
+at 1.65+/s comboer and 1.70+/s replay with defense <=5900.
