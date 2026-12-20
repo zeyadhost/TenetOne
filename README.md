@@ -55,9 +55,9 @@ bursts and tracking opponents who attack from the side.
 
 The large duel policy is intentionally simple:
 
-- separate actor and critic MLPs, each with four 1024-wide hidden layers;
+- separate actor and critic MLPs, each with four 3072-wide hidden layers (57.2M parameters in the xxl policy);
 - LayerNorm and SiLU activations;
-- a 64-float player-visible observation vector;
+- a 69-float player-visible observation vector, including the opponent's swing telegraph memory;
 - 38 actor logits split across nine independent categorical action heads;
 - PPO with GAE, clipped updates, entropy regularisation and FP16 autocast on the T4.
 
@@ -68,8 +68,9 @@ human-scale turns rather than exact servo control.
 
 The observation vector is equally important. It contains no server-side health flags,
 undelayed opponent positions or hidden state. The policy sees its own state, the opponent
-as rendered after latency and entity-render delay, short opponent-motion memory, reach and aim
-geometry, hurt flashes, combo counters and its own motor state.
+as rendered after latency and entity-render delay, short opponent-motion memory, the opponent's
+swing-arm telegraph (the timing read humans use), reach and aim geometry, hurt flashes, combo
+counters and its own motor state.
 
 ### The opinionated hand
 
