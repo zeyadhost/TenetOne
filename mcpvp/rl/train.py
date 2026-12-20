@@ -66,6 +66,17 @@ class Trainer:
         self.resume()
         if cfg.get("stage"):   # train one named stage, wherever the checkpoint had got to
             self.stage_i = [st["name"] for st in cfg["stages"]].index(cfg["stage"])
+        self.aux_coef = float(cfg.get("aux_coef", 0.0))
+        self._aux_tap = {}
+        if self.aux_coef > 0:
+            import torch.nn as nn
+            tap_w = self.policy.hidden[min(1, len(self.policy.hidden) - 1)]
+            self.aux_head = nn.Sequential(nn.Linear(tap_w, 256), nn.SiLU(), nn.Linear(256, 1)).to(self.dev)
+            self.aux_opt = torch.optim.Adam(self.aux_head.parameters(), lr=3e-4)
+            def _aux_hook(mod, inp, out):
+                self._aux_tap["h"] = out
+            # actor sequential: [lin, ln, silu] per hidden layer; index 5 = second layer's activation
+            self.policy.actor[min(5, len(self.policy.actor) - 2)].register_forward_hook(_aux_hook)
         print(f"model size={cfg['hidden']} parameters={self.policy.n_params():,}", flush=True)
         self.env = VecDuelEnv(cfg["n_envs"], cfg["workers"], cfg["reward"], cfg["max_latency"], cfg["seed"], cfg.get("human"), cfg.get("edge"))
         self.env.configure(self.stage, 1000 * self.stage_i + self.it)
@@ -169,7 +180,7 @@ class Trainer:
         valid[mirror, 1] = True
         B = dict(obs=np.zeros((T, n, 2, OBS_DIM), np.float32), act=np.zeros((T, n, 2, len(ACTION_DIMS)), np.int64),
                  logp=np.zeros((T, n, 2), np.float32), val=np.zeros((T + 1, n, 2), np.float32),
-                 rew=np.zeros((T, n, 2), np.float32), done=np.zeros((T, n), bool))
+                 rew=np.zeros((T, n, 2), np.float32), done=np.zeros((T, n), bool), osw=np.zeros((T, n, 2), np.float32))
         st = dict(ep=0, win=0, loss=0, len=0, hits=0, crit=0, sprint_hit=0, swing=0, c_hit=0,
                   close_ticks=0, close_swing=0, sneak=0, block=0, turn=0.0,
                   runs=0, run_hits=0, long_hits=0, opp_runs=0, opp_run_hits=0)
@@ -194,6 +205,7 @@ class Trainer:
             self.opponent_actions(obs, groups, pool_pick, act)
             rew, done, info = env.step(act)
             B["obs"][t], B["act"][t], B["logp"][t], B["val"][t], B["rew"][t], B["done"][t] = obs, act, lp, v, rew, done
+            B["osw"][t] = info["swing"]
             d = info["done"]
             st["ep"] += int(d.sum())
             st["win"] += int((info["winner"][d] == 0).sum())
@@ -229,14 +241,26 @@ class Trainer:
         ret = adv + B["val"][:T]
         m = np.broadcast_to(valid, (T, n, 2))
         to = lambda x: torch.from_numpy(np.ascontiguousarray(x[m])).to(self.dev)
+        # Auxiliary labels: will the opponent start a swing within the next H ticks?
+        # A training-only prediction task that forces the trunk to read the swing telegraph.
+        H = int(self.cfg.get("aux_horizon", 5))
+        lab = np.zeros((T, n, 2), np.float32)
+        for side in (0, 1):
+            opp = B["osw"][:, :, 1 - side]
+            fut = np.zeros_like(opp)
+            for kk in range(1, H + 1):
+                if kk < T:
+                    fut[:-kk] += opp[kk:]
+            lab[:, :, side] = (fut > 0)
         obs_t, act_t, logp_t, adv_t, ret_t = to(B["obs"]), to(B["act"]), to(B["logp"]), to(adv), to(ret)
+        aux_l = to(lab) if self.aux_coef > 0 else None
         adv_t = (adv_t - adv_t.mean()) / (adv_t.std() + 1e-8)
         N = obs_t.shape[0]
         self.policy.train()
         t1 = time.time()
         bc_coef = float(self.cfg.get("bc_coef", 0.0))
         bc_batch = int(self.cfg.get("bc_batch", 1024))
-        agg = dict(pl=0.0, vl=0.0, ent=0.0, kl=0.0, clipfrac=0.0, bc=0.0)
+        agg = dict(pl=0.0, vl=0.0, ent=0.0, kl=0.0, clipfrac=0.0, bc=0.0, aux=0.0)
         nb = 0
         for _ in range(p["epochs"]):
             perm = torch.randperm(N, device=self.dev)
@@ -248,6 +272,13 @@ class Trainer:
                 pl = -torch.min(ratio * adv_t[j], ratio.clamp(1 - p["clip"], 1 + p["clip"]) * adv_t[j]).mean()
                 vl = 0.5 * (val - ret_t[j]).pow(2).mean()
                 loss = pl + p["vf_coef"] * vl - p["ent_coef"] * ent.mean()
+                if self.aux_coef > 0:
+                    h = self._aux_tap.get("h")
+                    if h is not None and h.shape[0] == obs_t[j].shape[0]:
+                        logits = self.aux_head(h.float()).squeeze(-1)
+                        auxl = torch.nn.functional.binary_cross_entropy_with_logits(logits, aux_l[j])
+                        loss = loss + self.aux_coef * auxl
+                        agg["aux"] += float(auxl.detach())
                 if bc_coef > 0:
                     obs_h, act_h = self.bc_data()
                     bi = torch.randint(0, obs_h.shape[0], (bc_batch,), device=self.dev)
@@ -261,7 +292,12 @@ class Trainer:
                 self.scaler.scale(loss).backward()
                 self.scaler.unscale_(self.opt)
                 torch.nn.utils.clip_grad_norm_(self.policy.parameters(), p["max_grad_norm"])
+                if self.aux_coef > 0:
+                    self.scaler.unscale_(self.aux_opt)   # aux head grads share the scaled backward
                 self.scaler.step(self.opt)
+                if self.aux_coef > 0:
+                    self.aux_opt.step()
+                    self.aux_opt.zero_grad(set_to_none=True)
                 self.scaler.update()
                 agg["pl"] += pl.item(); agg["vl"] += vl.item(); agg["ent"] += ent.mean().item()
                 agg["kl"] += (logp_t[j] - logp).mean().item()
