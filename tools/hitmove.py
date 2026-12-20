@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure a checkpoint's forward and strafe speed around its own landed hits."""
 import sys,copy,numpy as np,torch,yaml
-sys.path.insert(0,'/home/ubuntu/repos/mc-pvp-ai/scripts');sys.path.insert(0,'/home/ubuntu/repos/mc-pvp-ai')
+sys.path.insert(0,'scripts')
 from match import load,STAGES
 from mcpvp.rl.train import make_env
 from mcpvp.rl.env import ACTION_DIMS,bot_actions
