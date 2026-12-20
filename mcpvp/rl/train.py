@@ -64,6 +64,12 @@ class Trainer:
         self.dir = cfg["run_dir"]
         os.makedirs(os.path.join(self.dir, "pool"), exist_ok=True)
         self.resume()
+        # Champion entries (foreign generations) are injected as files, not listed in checkpoints.
+        have = {p["name"] for p in self.pool}
+        for f in sorted(glob.glob(os.path.join(self.dir, "pool", "champ_*.pt"))):
+            name = os.path.basename(f)[:-3]
+            if name not in have:
+                self.pool.append(dict(name=name, state=fit_obs(torch.load(f, map_location=self.dev, weights_only=False))[0]))
         if cfg.get("stage"):   # train one named stage, wherever the checkpoint had got to
             self.stage_i = [st["name"] for st in cfg["stages"]].index(cfg["stage"])
         self.aux_coef = float(cfg.get("aux_coef", 0.0))
@@ -81,6 +87,7 @@ class Trainer:
         self.env = VecDuelEnv(cfg["n_envs"], cfg["workers"], cfg["reward"], cfg["max_latency"], cfg["seed"], cfg.get("human"), cfg.get("edge"))
         self.env.configure(self.stage, 1000 * self.stage_i + self.it)
         self.opp_net = Policy(cfg["hidden"]).to(self.dev).eval()
+        self._opp_nets = {}
 
     def bc_data(self):
         """Human demonstration (obs, act) tensors for behaviour cloning, valid ticks only."""
@@ -136,9 +143,13 @@ class Trainer:
         torch.save(state, os.path.join(self.dir, "pool", name + ".pt"))
         self.pool.append(dict(name=name, state=state))
         self.elo[name] = self.elo["learner"]
-        if len(self.pool) > self.cfg["pool"]["size"]:
+        champs = [p for p in self.pool if p["name"].startswith("champ_")]
+        while len(self.pool) > self.cfg["pool"]["size"] + len(champs):
             # Keep the oldest and newest; thin the middle so the pool spans the whole history.
-            drop = self.pool.pop(int(self.rng.integers(1, len(self.pool) - 1)))
+            i = int(self.rng.integers(1, len(self.pool) - 1))
+            if self.pool[i]["name"].startswith("champ_"):
+                continue
+            drop = self.pool.pop(i)
             os.remove(os.path.join(self.dir, "pool", drop["name"] + ".pt"))
 
     # ---------------------------------------------------------------- acting
@@ -150,12 +161,25 @@ class Trainer:
             v = net.value(obs)
         return a.cpu().numpy(), logp.cpu().numpy(), v.cpu().numpy()
 
+    def arch_of(self, state):
+        """Hidden-layer widths of a saved state dict, so foreign-generation checkpoints can join the pool."""
+        widths = [state[f"actor.{i}.weight"].shape[0] for i in range(0, 40, 3)
+                  if f"actor.{i}.weight" in state and state[f"actor.{i}.weight"].dim() == 2]
+        return tuple(widths[:-1])
+
+    def net_for(self, state):
+        key = self.arch_of(state)
+        if key not in self._opp_nets:
+            self._opp_nets[key] = Policy(key).to(self.dev).eval()
+        return self._opp_nets[key]
+
     def opponent_actions(self, obs, groups, pool_pick, act):
         if "pool" in groups and len(groups["pool"]):
             for part, snap in zip(np.array_split(groups["pool"], len(pool_pick)), pool_pick):
                 if len(part):
-                    self.opp_net.load_state_dict(snap["state"])
-                    act[part, 1] = self.infer(self.opp_net, obs[part, 1])[0]
+                    net = self.net_for(snap["state"])
+                    net.load_state_dict(snap["state"])
+                    act[part, 1] = self.infer(net, obs[part, 1])[0]
 
     # -------------------------------------------------------------- training
     def iteration(self):
@@ -164,7 +188,11 @@ class Trainer:
         groups = split_envs(n, self.stage["opponents"], bool(self.pool))
         mirror = groups.get("mirror", np.arange(0))
         k = min(cfg["pool"]["per_iter"], len(self.pool))
-        pool_pick = [self.pool[i] for i in self.rng.choice(len(self.pool), k, replace=False)] if k else []
+        champs = [p for p in self.pool if p["name"].startswith("champ_")]
+        regular = [p for p in self.pool if not p["name"].startswith("champ_")]
+        k = min(cfg["pool"]["per_iter"], len(regular))
+        pool_pick = [regular[i] for i in self.rng.choice(len(regular), k, replace=False)] if k else []
+        pool_pick = champs + pool_pick
         kind = np.full(n, -1, np.int8)
         for i, b in enumerate(BOTS):
             kind[groups.get(b, np.arange(0))] = i
