@@ -45,9 +45,8 @@ TenetOne is a working research project, not a finished competitive player.
 | Recurrent opponent memory | Not implemented |
 
 The current generation is the **xxl policy**: 57.2M parameters, distilled from the
-16-billion-tick v-line and training past it. Earlier generations fought the operator
-live; the fight recordings feed the next generation's training data. That loop is the
-project.
+16-billion-tick v-line and training past it. Earlier generations fought me
+live, and the recordings of those fights feed the next generation's training data.
 
 ## Architecture
 
@@ -78,9 +77,8 @@ The neural network does not get to move the mouse directly.
 
 `HumanCfg` sits between the policy and the game. It adds mouse inertia and noise, a
 150 ms reaction delay, finite click gaps, occasional one-tick key jitter and small costs
-for jerk, key churn, sneaking, blocking and looking away from the opponent. The point is
-not to make the agent weak; it is to make the learned solution physically possible for a
-person and stable when transferred from the simulator to a real server.
+for jerk, key churn, sneaking, blocking and looking away from the opponent. The goal is a learned solution a person could
+physically produce, stable when transferred from the simulator to a real server.
 
 ## Training
 
@@ -196,9 +194,8 @@ action, logp = net.act(obs)
 print(action)
 ```
 
-The hard part is not the forward pass; it is producing honest observations. Use `DuelEnv`
-for simulator inference or `mcpvp.live.agent` for a real server rather than hand-building
-tensors.
+Producing honest observations is where the work is. Use `DuelEnv` for simulator
+inference or `mcpvp.live.agent` for a real server rather than hand-building tensors.
 
 ## Train a model
 
@@ -229,33 +226,7 @@ air acceleration, sprint modifiers, friction, gravity, jump behavior, entity kno
 sprint-hit knockback, velocity packets, critical hits, hurt immunity and attack damage.
 The exact source-method table is in [`docs/mechanics.md`](docs/mechanics.md).
 
-Known approximations are documented rather than hidden: whole-tick latency, simplified
+Known approximations: whole-tick latency, simplified
 opponent interpolation, flat arenas, axis-aligned walls, and no projectiles, potions,
 hunger, regeneration, enchantments or armor durability.
 
-## Project layout
-
-| Path | Purpose |
-|---|---|
-| [`mcpvp/sim/duel.py`](mcpvp/sim/duel.py) | Vectorised melee simulator |
-| [`mcpvp/rl/env.py`](mcpvp/rl/env.py) | Observations, actions, rewards, human input model, scripted opponents |
-| [`mcpvp/rl/vec.py`](mcpvp/rl/vec.py) | Multi-process shared-memory environment workers |
-| [`mcpvp/rl/model.py`](mcpvp/rl/model.py) | Actor-critic networks and checkpoint compatibility |
-| [`mcpvp/rl/train.py`](mcpvp/rl/train.py) | Duel PPO, league pool, curriculum, evaluation, checkpoints |
-| [`scripts/distill.py`](scripts/distill.py) | Policy distillation across model generations |
-| [`mcpvp/live/agent.py`](mcpvp/live/agent.py) | Live protocol-47 combat client |
-| [`mcpvp/il/replay.py`](mcpvp/il/replay.py) | Reconstructs per-tick actions from recorded human packets |
-| [`scripts/`](scripts/) | Evaluation, live duels, play-against-it entrypoint |
-| [`tools/`](tools/) | Measurement utilities |
-| [`docs/MASTER_PROJECT_HANDOFF.md`](docs/MASTER_PROJECT_HANDOFF.md) | Research history, measured results and open decisions |
-
-## Limits, on purpose
-
-- The agent is not a finished "best PvP player". It is a trainable research system.
-- A simulator win is not enough to ship a checkpoint; human input checks and live-server
-  behavior are separate gates.
-- The public repository does not contain human recordings, private anti-cheat jars,
-  Mojang jars or decompiled Minecraft source.
-- Anti-cheat results are environment- and version-specific; nothing here claims universal
-  zero-detection behavior.
-- There is no license file yet. Treat the code as all rights reserved until one is added.
