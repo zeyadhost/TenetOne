@@ -57,6 +57,7 @@ class RewardCfg:
     kb: float = 0.0             # per landed hit, times the horizontal knockback speed imparted
     strafe: float = 0.0         # per tick in close combat, times lateral speed clipped at the measured human strafe magnitude
     tradepen: float = 0.0       # extra penalty per hit TAKEN, not mirrored: trades become net-negative, only clean hits pay
+    punish: float = 0.0         # per landed hit in the punish window (2-8 ticks after an opponent swing): hit-selecting scaffold
     # Deprecated no-op kept so checkpoints whose stored configs predate hitmove still load.
     wtap: float = 0.0
 
@@ -143,6 +144,7 @@ class DuelEnv:
         self.run = np.zeros((n, 2), np.int32)             # hits landed since last being hit
         self.ov_mem = np.zeros((n, 2, MEM, 3))            # opponent's perceived step per tick, newest first
         self.sw_mem = np.zeros((n, 2, MEM))               # opponent swing events, newest first — the arm telegraph
+        self.osw_hist = np.zeros((n, 2, 10), bool)           # raw opponent swing events, last 10 ticks, for punish-window reward
         self.opp_sw_age = np.zeros((n, 2), np.int32)        # ticks since the opponent last swung
         self.opp_run = np.zeros((n, 2), np.int32)         # hits taken since last landing one
         self.turn = np.zeros((n, 2, 2))                   # current yaw and pitch rate, degrees/tick
@@ -353,6 +355,12 @@ class DuelEnv:
         if rw.combo:
             c = rw.combo * np.minimum(self.run, COMBO_CAP) * ev["hit"]
             rew = rew + c - c[:, ::-1]
+        if rw.punish:
+            self.osw_hist = np.roll(self.osw_hist, 1, 2)
+            self.osw_hist[:, :, 0] = ev["swing"]
+            pwin = self.osw_hist[:, ::-1, 2:9].any(2)       # the side you fight swung 2-8 ticks before this one
+            pw = rw.punish * pwin * ev["hit"]
+            rew = rew + pw - pw[:, ::-1]
         self.note_hits(ev["hit"], ev["hit"][:, ::-1])
         self.last_hit = np.where(ev["hit"], s.t[:, None], self.last_hit)
         self._geom()
