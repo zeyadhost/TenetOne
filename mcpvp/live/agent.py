@@ -264,6 +264,12 @@ class LiveAgent:
             e = self._ent(r.varint())
             if e:
                 self._target(e)
+        elif pid == 0x0B:
+            # Animation: the opponent's arm swing is the telegraph every trained reaction reads.
+            # Without this the swing-memory observation columns are dead zero in live play.
+            eid, anim = r.varint(), r.take("B")
+            if eid == self.opp and anim == 0:
+                self.opp_swing_pending = True
         elif pid == 0x18:
             e = self._ent(r.varint())
             if e:
@@ -420,6 +426,9 @@ class LiveAgent:
         if s.t[0] >= CLOCK_HOLD:
             s.t[:] -= CLOCK_BACK
         env.hurt = np.maximum(env.hurt, 0)
+        if getattr(self, "opp_swing_pending", False):
+            s.ev["swing"][0, 1] = True   # fed into sw_mem by _remember: the live eye opens
+            self.opp_swing_pending = False
         env._geom()
         env._remember()
         with torch.no_grad():
