@@ -70,6 +70,7 @@ class Trainer:
             name = os.path.basename(f)[:-3]
             if name not in have:
                 self.pool.append(dict(name=name, state=fit_obs(torch.load(f, map_location=self.dev, weights_only=False))[0]))
+                self.elo.setdefault(name, ELO_START)
         if cfg.get("stage"):   # train one named stage, wherever the checkpoint had got to
             self.stage_i = [st["name"] for st in cfg["stages"]].index(cfg["stage"])
         self.aux_coef = float(cfg.get("aux_coef", 0.0))
