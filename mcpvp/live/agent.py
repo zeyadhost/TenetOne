@@ -270,6 +270,7 @@ class LiveAgent:
             eid, anim = r.varint(), r.take("B")
             if eid == self.opp and anim == 0:
                 self.opp_swing_pending = True
+                self.stats["opp_sw_seen"] = self.stats.get("opp_sw_seen", 0) + 1
         elif pid == 0x18:
             e = self._ent(r.varint())
             if e:
