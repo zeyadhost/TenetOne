@@ -192,7 +192,7 @@ class Trainer:
         regular = [p for p in self.pool if not p["name"].startswith("champ_")]
         k = min(cfg["pool"]["per_iter"], len(regular))
         pool_pick = [regular[i] for i in self.rng.choice(len(regular), k, replace=False)] if k else []
-        pool_pick = champs + pool_pick
+        pool_pick = champs + champs + pool_pick   # champions twice: half the pool slice fights the best opponents we have
         kind = np.full(n, -1, np.int8)
         for i, b in enumerate(BOTS):
             kind[groups.get(b, np.arange(0))] = i
@@ -362,13 +362,15 @@ class Trainer:
         env = make_env(self.cfg, stage or self.stage, n_games_env, seed)
         rng = np.random.default_rng(seed)
         res = np.full(env.n, -2)
+        opp_net = self.opp_net
         if not isinstance(opp, str):
-            self.opp_net.load_state_dict(opp["state"])
+            opp_net = self.net_for(opp["state"])
+            opp_net.load_state_dict(opp["state"])
         for _ in range(ev["max_ticks"]):
             obs = env.obs()
             act = np.zeros((env.n, 2, len(ACTION_DIMS)), np.int64)
             act[:, 0] = self.infer(self.policy, obs[:, 0])[0]
-            act[:, 1] = bot_actions(opp, env, 1, rng) if isinstance(opp, str) else self.infer(self.opp_net, obs[:, 1])[0]
+            act[:, 1] = bot_actions(opp, env, 1, rng) if isinstance(opp, str) else self.infer(opp_net, obs[:, 1])[0]
             _, done, info = env.step(act)
             first = done & (res == -2)
             res[first] = info["winner"][first]
