@@ -193,8 +193,11 @@ class Trainer:
         champs = [p for p in self.pool if p["name"].startswith("champ_")]
         regular = [p for p in self.pool if not p["name"].startswith("champ_")]
         k = min(cfg["pool"]["per_iter"], len(regular))
+        # champion duplication factor: how many times each champion enters the pick list.
+        # raising it concentrates pressure on the strongest opponents without touching the mix.
+        dup = int(cfg["pool"].get("champ_dup", 2))
         pool_pick = [regular[i] for i in self.rng.choice(len(regular), k, replace=False)] if k else []
-        pool_pick = champs + champs + pool_pick   # champions twice: half the pool slice fights the best opponents we have
+        pool_pick = champs * dup + pool_pick   # champions first: the pool slice fights the best opponents we have
         kind = np.full(n, -1, np.int8)
         for i, b in enumerate(BOTS):
             kind[groups.get(b, np.arange(0))] = i
