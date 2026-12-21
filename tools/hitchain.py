@@ -41,8 +41,8 @@ for s in (0, 1):
         ho = np.where(H[:, e, 1 - s])[0]
         for t0 in hs:
             total += 1
-            nxt_own = hs[(hs > t0) & (hs <= t0 + 8)]
-            nxt_opp = ho[(ho > t0) & (ho <= t0 + 8)]
+            nxt_own = hs[(hs >= t0 + 9) & (hs <= t0 + 21)]
+            nxt_opp = ho[(ho >= t0 + 9) & (ho <= t0 + 21)]
             if len(nxt_own) and (not len(nxt_opp) or nxt_own[0] < nxt_opp[0]):
                 own_follow += 1
             elif len(nxt_opp):
@@ -53,7 +53,7 @@ for s in (0, 1):
         prev_ot = -100
         for t0, k in events:
             if k == 'o':
-                if t0 - prev_ot <= 8:
+                if 0 < t0 - prev_ot <= 21:
                     cur += 1
                 else:
                     if cur: chain_lens.append(cur)
