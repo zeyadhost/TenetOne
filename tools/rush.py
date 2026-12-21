@@ -6,7 +6,7 @@ from mcpvp.rl.env import ACTION_DIMS,bot_actions
 dev='cuda' if __import__('torch').cuda.is_available() else 'cpu'; net,ck=load(sys.argv[1],dev); cfg=ck['cfg']; cfg['stages']=yaml.safe_load(open(STAGES))['stages']
 kind=sys.argv[2] if len(sys.argv)>2 else 'rusher'
 st=copy.deepcopy(next(s for s in cfg['stages'] if s['name']=='boxing')); st['rules'].update(hits_to_win=100,max_ticks=1200)
-N=256; env=make_env(cfg,st,N,555); rng=np.random.default_rng(1)
+N=96; env=make_env(cfg,st,N,555); rng=np.random.default_rng(1)
 @torch.no_grad()
 def choose(o): return net.act(torch.from_numpy(o).to(dev))[0].cpu().numpy()
 last=np.full(N,-1); gaps=[]; hd=[]; ae=[]; close=0; tot=0; hits=np.zeros(2)

@@ -14,7 +14,7 @@ kind = sys.argv[2] if len(sys.argv) > 2 else 'comboer'
 st = copy.deepcopy(next(s for s in cfg['stages'] if s['name'] == 'boxing')); st['rules'].update(hits_to_win=100, max_ticks=1200)
 
 def run(zero_telegraph):
-    N = 256
+    N = 96
     env = make_env(cfg, st, N, 555); rng = np.random.default_rng(1)
     hits = np.zeros(2)
     for t in range(600):
